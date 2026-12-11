@@ -674,6 +674,23 @@ def test_the_own_vertex_gap_test_is_the_kernels_gap_test_vertex_by_vertex(
     audit(chk)
 
 
+def test_want_dmin_turns_the_early_gap_test_off() -> None:
+    """With want_dmin the full kernel runs even when first_gap would refuse
+    early, so dmin and the affected vertices are there."""
+    V, F = flat_grid(5)
+    V2, F2 = flat_grid(5, z=0.5)
+    chk = C.Checker(C.Topology.of(np.r_[F, F2 + len(V)], 2 * len(V)), np.r_[V, V2], 0.3)
+    e: dict[str, Any] = dict(move=[len(V) + 12], to=[[2.0, 2.0, 0.1]])
+    assert chk.propose(**e, first_gap=True).early
+    chk.rollback()
+    r = chk.propose(**e, want_dmin=True, first_gap=True)
+    assert not r.early and r.gap_pairs >= 1
+    assert len(r.affected) > 0 and len(r.dmin) == len(r.affected)
+    assert (r.dmin < 0.3).any()
+    chk.rollback()
+    audit(chk)
+
+
 def test_propose_without_first_gap_and_a_kept_edit_are_the_old_answer() -> None:
     rng = np.random.default_rng(3)
     V, F = sphere()

@@ -379,9 +379,6 @@ def test_the_early_gap_refusal_gives_the_full_kernels_reason(mesh: str) -> None:
     SR.remesh(rm, 1.0, max_passes=PASSES[mesh])
     kinds = {k for k, _ in tries}
     assert "collapse" in kinds or mesh != "two_sheets"
-    for k in kinds:
-        if tries[k, "early"] or tries[k, "full_gap"]:
-            print(mesh, k, tries[k, "early"], tries[k, "full_gap"])
     if mesh in ("two_sheets", "small_two_sheets"):
         gaps = {k for k in kinds if tries[k, "early"] or tries[k, "full_gap"]}
         assert gaps
