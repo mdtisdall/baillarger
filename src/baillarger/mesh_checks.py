@@ -891,6 +891,83 @@ def _patch(
 
 
 @njit(cache=True)
+def _gap_scan(
+    M: _Live, K: _Marks, p: int, want_dmin: bool, first: bool
+) -> tuple[float, list[int]]:
+    """The gap test at vertex p, the one test of _check_kernel and
+    _gap_at_own: the faces closer than gap that are not in p's local patch,
+    in the order found (first: stop at the first), and dmin, the distance to
+    the nearest face outside the patch among the candidates (inf if the
+    patch was not needed). want_dmin: build the patch whenever any face is
+    near, so that dmin is known."""
+    V, F, vhead, cnext = M[0], M[1], M[2], M[3]
+    gnext, hkey, hhead, cnt, prm, lo = M[6], M[8], M[9], M[12], M[13], M[14]
+    stamp, ring, queue = K[4], K[5], K[6]
+    cell, Rmax, gap, rloc = prm[_CELL], prm[_RMAX], prm[_GAP], prm[_RLOC]
+    radg = int(np.ceil((gap + Rmax) / cell))
+    pairs = [int(x) for x in range(0)]
+    dmin = np.inf
+    cnt[_MARK] += 1
+    mp = cnt[_MARK]
+    ring[p] = mp
+    c = vhead[p]
+    while c >= 0:
+        g = c // 3
+        c = cnext[c]
+        ring[F[g, 0]] = mp
+        ring[F[g, 1]] = mp
+        ring[F[g, 2]] = mp
+    i0, j0, k0 = (
+        _q(V[p, 0], lo[0], cell),
+        _q(V[p, 1], lo[1], cell),
+        _q(V[p, 2], lo[2], cell),
+    )
+    built = False
+    for _rep in range(2):  # pass 0: is any face near? pass 1: with the patch
+        near = False
+        for i in range(max(i0 - radg, 0), min(i0 + radg, _KMAX) + 1):
+            for j in range(max(j0 - radg, 0), min(j0 + radg, _KMAX) + 1):
+                for k in range(max(k0 - radg, 0), min(k0 + radg, _KMAX) + 1):
+                    key = _pack(i, j, k)
+                    s = _hslot(hkey, key)
+                    if hkey[s] != key:
+                        continue
+                    f = hhead[s]
+                    while f >= 0:
+                        g = f
+                        f = gnext[f]
+                        a, b, cc = F[g, 0], F[g, 1], F[g, 2]
+                        if a == p or b == p or cc == p:
+                            continue
+                        if built and (
+                            stamp[a] == mp or stamp[b] == mp or stamp[cc] == mp
+                        ):
+                            continue
+                        if (
+                            not built
+                            and not want_dmin
+                            and (ring[a] == mp or ring[b] == mp or ring[cc] == mp)
+                        ):
+                            continue
+                        d = _ptd(V, p, a, b, cc)
+                        if not built:
+                            if d < gap or want_dmin:
+                                near = True
+                            continue
+                        if d < dmin:
+                            dmin = d
+                        if d < gap:
+                            pairs.append(g)
+                            if first:
+                                return dmin, pairs
+        if built or not near:
+            break
+        _patch(p, V, F, vhead, cnext, rloc, stamp, mp, queue)
+        built = True
+    return dmin, pairs
+
+
+@njit(cache=True)
 def _check_kernel(
     M: _Live,
     K: _Marks,
@@ -937,13 +1014,7 @@ def _check_kernel(
         lo,
     ) = M
     vA, vbad, vfac, vx, stamp, ring, queue, fC, fbad, fcr = K
-    cell, Rmax, gap, rloc, fold_cos = (
-        prm[_CELL],
-        prm[_RMAX],
-        prm[_GAP],
-        prm[_RLOC],
-        prm[_FOLD],
-    )
+    cell, Rmax, rloc, fold_cos = prm[_CELL], prm[_RMAX], prm[_RLOC], prm[_FOLD]
     cnt[_MARK] += 1
     m = cnt[_MARK]
     # the changed faces
@@ -1028,104 +1099,52 @@ def _check_kernel(
     fac = [int(x) for x in range(0)]
     dmin = np.full(len(av), np.inf)
     ng = 0
-    radg = int(np.ceil((gap + Rmax) / cell))
     for ip in range(len(av)):
         p = av[ip]
-        cnt[_MARK] += 1
-        mp = cnt[_MARK]
-        ring[p] = mp
-        c = vhead[p]
-        while c >= 0:
-            g = c // 3
-            c = cnext[c]
-            ring[F[g, 0]] = mp
-            ring[F[g, 1]] = mp
-            ring[F[g, 2]] = mp
-        i0, j0, k0 = (
-            _q(V[p, 0], lo[0], cell),
-            _q(V[p, 1], lo[1], cell),
-            _q(V[p, 2], lo[2], cell),
-        )
-        built = False
+        dmin[ip], pairs = _gap_scan(M, K, p, want_dmin, False)
         nx = 0.0
         ny = 0.0
         nz = 0.0
         normal = False
-        for _rep in range(2):  # pass 0: is any face near? pass 1: with the patch
-            near = False
-            for i in range(max(i0 - radg, 0), min(i0 + radg, _KMAX) + 1):
-                for j in range(max(j0 - radg, 0), min(j0 + radg, _KMAX) + 1):
-                    for k in range(max(k0 - radg, 0), min(k0 + radg, _KMAX) + 1):
-                        key = _pack(i, j, k)
-                        s = _hslot(hkey, key)
-                        if hkey[s] != key:
-                            continue
-                        f = hhead[s]
-                        while f >= 0:
-                            g = f
-                            f = gnext[f]
-                            a, b, cc = F[g, 0], F[g, 1], F[g, 2]
-                            if a == p or b == p or cc == p:
-                                continue
-                            if built and (
-                                stamp[a] == mp or stamp[b] == mp or stamp[cc] == mp
-                            ):
-                                continue
-                            if (
-                                not built
-                                and not want_dmin
-                                and (ring[a] == mp or ring[b] == mp or ring[cc] == mp)
-                            ):
-                                continue
-                            d = _ptd(V, p, a, b, cc)
-                            if not built:
-                                if d < gap or want_dmin:
-                                    near = True
-                                continue
-                            if d < dmin[ip]:
-                                dmin[ip] = d
-                            if d < gap:
-                                ng += 1
-                                for w in (p, a, b, cc):
-                                    if vbad[w] != m:
-                                        vbad[w] = m
-                                        bad.append(w)
-                                if not normal:
-                                    cc2 = vhead[p]
-                                    while cc2 >= 0:
-                                        h = cc2 // 3
-                                        cc2 = cnext[cc2]
-                                        e0, e1, e2 = F[h, 0], F[h, 1], F[h, 2]
-                                        ux = V[e1, 0] - V[e0, 0]
-                                        uy = V[e1, 1] - V[e0, 1]
-                                        uz = V[e1, 2] - V[e0, 2]
-                                        wx = V[e2, 0] - V[e0, 0]
-                                        wy = V[e2, 1] - V[e0, 1]
-                                        wz = V[e2, 2] - V[e0, 2]
-                                        nx += uy * wz - uz * wy
-                                        ny += uz * wx - ux * wz
-                                        nz += ux * wy - uy * wx
-                                    normal = True
-                                ux = V[b, 0] - V[a, 0]
-                                uy = V[b, 1] - V[a, 1]
-                                uz = V[b, 2] - V[a, 2]
-                                wx = V[cc, 0] - V[a, 0]
-                                wy = V[cc, 1] - V[a, 1]
-                                wz = V[cc, 2] - V[a, 2]
-                                dot = (
-                                    nx * (uy * wz - uz * wy)
-                                    + ny * (uz * wx - ux * wz)
-                                    + nz * (ux * wy - uy * wx)
-                                )
-                                if dot < 0:
-                                    for w in (p, a, b, cc):
-                                        if vfac[w] != m:
-                                            vfac[w] = m
-                                            fac.append(w)
-            if built or not near:
-                break
-            _patch(p, V, F, vhead, cnext, rloc, stamp, mp, queue)
-            built = True
+        for g in pairs:
+            a, b, cc = F[g, 0], F[g, 1], F[g, 2]
+            ng += 1
+            for w in (p, a, b, cc):
+                if vbad[w] != m:
+                    vbad[w] = m
+                    bad.append(w)
+            if not normal:
+                cc2 = vhead[p]
+                while cc2 >= 0:
+                    h = cc2 // 3
+                    cc2 = cnext[cc2]
+                    e0, e1, e2 = F[h, 0], F[h, 1], F[h, 2]
+                    ux = V[e1, 0] - V[e0, 0]
+                    uy = V[e1, 1] - V[e0, 1]
+                    uz = V[e1, 2] - V[e0, 2]
+                    wx = V[e2, 0] - V[e0, 0]
+                    wy = V[e2, 1] - V[e0, 1]
+                    wz = V[e2, 2] - V[e0, 2]
+                    nx += uy * wz - uz * wy
+                    ny += uz * wx - ux * wz
+                    nz += ux * wy - uy * wx
+                normal = True
+            ux = V[b, 0] - V[a, 0]
+            uy = V[b, 1] - V[a, 1]
+            uz = V[b, 2] - V[a, 2]
+            wx = V[cc, 0] - V[a, 0]
+            wy = V[cc, 1] - V[a, 1]
+            wz = V[cc, 2] - V[a, 2]
+            dot = (
+                nx * (uy * wz - uz * wy)
+                + ny * (uz * wx - ux * wz)
+                + nz * (ux * wy - uy * wx)
+            )
+            if dot < 0:
+                for w in (p, a, b, cc):
+                    if vfac[w] != m:
+                        vfac[w] = m
+                        fac.append(w)
     # crossings and shared-vertex folds
     xf = [int(x) for x in range(0)]
     ni = 0
@@ -1280,6 +1299,66 @@ def _check_kernel(
 
 
 @njit(cache=True)
+def _gap_at_own(
+    M: _Live,
+    K: _Marks,
+    cv: Int, addf: Int, every: bool,
+) -> tuple[int, Int, Int]:  # fmt: skip
+    """The gap test of _check_kernel at the edit's own vertices only: cv
+    (the live ones) and the vertices of the changed faces (addf and the faces
+    round cv), each once. They are always among the kernel's affected
+    vertices (a vertex of a changed face is at distance 0 from it), so a gap
+    pair here is a gap pair of the full kernel too. The test at each one
+    is _gap_scan, the kernel's own (with want_dmin=False).
+
+    Returns the first own vertex with a gap pair (-1 if none; it stops
+    there), and, with `every` (a test aid: no stop), the own vertices and
+    for each one whether it has a gap pair (1 or 0); else both are empty."""
+    F, vhead, cnext, cnt = M[1], M[2], M[3], M[12]
+    vA, fC = K[0], K[7]
+    cnt[_MARK] += 1
+    m = cnt[_MARK]
+    # the changed faces
+    cf = [int(x) for x in range(0)]
+    for f in addf:
+        if F[f, 0] >= 0 and fC[f] != m:
+            fC[f] = m
+            cf.append(f)
+    for v in cv:
+        c = vhead[v]
+        while c >= 0:
+            g = c // 3
+            c = cnext[c]
+            if fC[g] != m:
+                fC[g] = m
+                cf.append(g)
+    # the own vertices
+    av = [int(x) for x in range(0)]
+    for v in cv:
+        if vhead[v] >= 0 and vA[v] != m:
+            vA[v] = m
+            av.append(v)
+    for f in cf:
+        for w in range(3):
+            u = F[f, w]
+            if vA[u] != m:
+                vA[u] = m
+                av.append(u)
+    hit = np.zeros(len(av) if every else 0, np.int64)
+    for ip in range(len(av)):
+        p = av[ip]
+        if len(_gap_scan(M, K, p, False, not every)[1]) > 0:  # a gap pair at p
+            if not every:
+                return p, hit, hit
+            hit[ip] = 1
+    own = np.empty(len(av) if every else 0, np.int64)
+    if every:
+        for i in range(len(av)):
+            own[i] = av[i]
+    return -1, own, hit
+
+
+@njit(cache=True)
 def _closest_kernel(
     M: _Live, P: Float, r: float, Q: Float, d: Float, face: Int
 ) -> None:
@@ -1368,6 +1447,12 @@ class EditCheck:
     #: the ids the edit gave to its new vertices and faces
     new_vertices: Int
     new_faces: Int
+    #: True: Checker.propose(first_gap=True) refused the edit at once for a
+    #: gap pair at one of its own vertices. Only the reason is meaningful
+    #: then (gap_pairs >= 1, and no other check ran): bad, facing, the
+    #: crossing and crease fields, affected and dmin are empty, and
+    #: gap_pairs is 1, not the count of the full kernel.
+    early: bool = False
 
     @property
     def ok(self) -> bool:
@@ -1529,15 +1614,25 @@ class Checker:
         add_faces: npt.ArrayLike | None = None,
         add_vertices: npt.ArrayLike | None = None,
         want_dmin: bool = False,
+        first_gap: bool = False,
     ) -> EditCheck:
         """Make an edit and check it; commit() keeps it, rollback() undoes
         it. In this order: add_vertices (positions) become new vertices,
         remove_faces go, the vertices `move` go to `to`, add_faces come (a
         vertex -1 - j in add_faces is new vertex j). A vertex left with no
-        face is freed at commit."""
+        face is freed at commit.
+
+        first_gap: test the gap at the edit's own vertices first, and if one
+        has a gap pair, return at once an EditCheck with early=True (gap_pairs
+        1, the other fields empty: only the reason "gap" is meaningful). The
+        full kernel would also report a gap pair, so a caller that uses only
+        the first reason gets the same answer faster. Otherwise (and always
+        without first_gap, or with want_dmin, whose dmin needs the full
+        kernel) the full checks run."""
         r = self._propose(
-            move, to, remove_faces, add_faces, add_vertices, want_dmin, True
-        )
+            move, to, remove_faces, add_faces, add_vertices, want_dmin, True,
+            first_gap,
+        )  # fmt: skip
         assert r is not None
         return r
 
@@ -1564,6 +1659,7 @@ class Checker:
         add_vertices: npt.ArrayLike | None,
         want_dmin: bool,
         check: bool,
+        first_gap: bool = False,
     ) -> EditCheck | None:
         if self._pending is not None:
             raise RuntimeError("an edit is pending: commit() or rollback() first")
@@ -1589,12 +1685,16 @@ class Checker:
         if not check:
             return None
         cv = np.r_[mv, newv]
-        return self._run(cv, newf, Told, False, True, want_dmin, newv, newf)
+        return self._run(cv, newf, Told, False, True, want_dmin, newv, newf, first_gap)
 
     def _run(
         self, cv: Int, addf: Int, Told: Float, full: bool, cross: bool,
-        want_dmin: bool, newv: Int, newf: Int,
+        want_dmin: bool, newv: Int, newf: Int, first_gap: bool = False,
     ) -> EditCheck:  # fmt: skip
+        if first_gap and not full and not want_dmin:
+            if _gap_at_own(self._M(), self._K(), cv, addf, False)[0] >= 0:
+                e, ef = np.zeros(0, np.int64), np.zeros(0, np.float64)
+                return EditCheck(e, e, 1, e, 0, 0, e, 0, e, ef, newv, newf, early=True)
         r = _check_kernel(self._M(), self._K(), cv, addf, Told, full, cross, want_dmin)
         bad, fac, ng, xf, ni, nf, crf, ncr, av, dmin = r
         return EditCheck(bad, fac, ng, xf, ni, nf, crf, ncr, av, dmin, newv, newf)
