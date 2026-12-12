@@ -135,7 +135,7 @@ def test_simple_points_keep_the_betti_numbers() -> None:
 def test_no_handle_no_change() -> None:
     for a in (ball(15, 5), ball(17, 7) & ~ball(17, 3)):
         r = H.remove_handles(a)
-        assert np.array_equal(r.obj, a) and r.moves == [] and r.stranded == 0
+        assert np.array_equal(r.obj, a) and r.moves == []
 
 
 def test_drilled_hole_is_filled() -> None:
@@ -206,10 +206,7 @@ def test_random_blobs_become_handle_free_and_the_mesh_genus_zero() -> None:
         b0, b1, b2 = H.kuhn_betti(a)
         r = H.remove_handles(a)
         assert H.kuhn_betti(r.obj) == (b0, 0, b2), seed
-        added, removed = changes(a, r)
-        assert added == sum(len(m.voxels) for m in r.moves if m.kind == "fill")
-        assert removed == sum(len(m.voxels) for m in r.moves if m.kind != "fill")
-        assert r.stranded == sum(len(m.voxels) for m in r.moves if m.kind == "stranded")
+        assert np.array_equal(result(a, r.moves), r.obj), seed
         t = mesh_topology(r.obj)
         assert t["genus"] == 0 and t["nonmanifold_edges"] == 0
         # any box crop of a handle-free solid gives planar pieces
@@ -218,24 +215,125 @@ def test_random_blobs_become_handle_free_and_the_mesh_genus_zero() -> None:
             assert mesh_topology(crop)["genus"] == 0, (seed, lo)
 
 
-def test_stranded_voxels_cannot_be_put_back() -> None:
-    # finer blobs: object and background walls that block each other, of
-    # which no single voxel is simple for either front, are claimed as whole
-    # clusters; a voxel left over is removed only when it cannot be put back
-    # alone without changing the topology
+def filled_cavities(a: Bool3) -> tuple[Bool3, Bool3]:
+    """a with its cavities (background pieces, Kuhn adjacency, that do not
+    reach outside the array) filled, and the cavities."""
+    lab, _ = ndi.label(np.pad(~a, 1, constant_values=True), H.kuhn_structure())
+    cav = ((lab != lab[0, 0, 0]) & (lab > 0))[1:-1, 1:-1, 1:-1]
+    return a | cav, cav
+
+
+def replay(a: Bool3, moves: list[H.Move]) -> list[Bool3]:
+    """The object with a's cavities filled, before the moves and after each
+    (cuts make background, fills make object, in order)."""
+    x = filled_cavities(a)[0]
+    out = [x.copy()]
+    for m in moves:
+        x[tuple(m.voxels.T)] = m.kind == "fill"
+        out.append(x.copy())
+    return out
+
+
+def result(a: Bool3, moves: list[H.Move]) -> Bool3:
+    """The output that the moves give: the last state of replay with a's
+    cavities emptied again."""
+    out: Bool3 = replay(a, moves)[-1] & ~filled_cavities(a)[1]
+    return out
+
+
+def test_each_move_removes_the_handles_it_carries() -> None:
+    # finer blobs: walls of the two phases that touch and block each other.
+    # A move that changes voxels but leaves the handle (a wall claimed voxel
+    # by voxel by the other front, stopped short) cannot happen: each move
+    # lowers b1 of the cavity-filled object by its handles, at least 1, the
+    # moves sum to b1, and the object then has no handle. Each component on
+    # its own (remove_handles treats them so)
+    n_moves = 0
     for seed in range(40):
-        a = blobs(seed, 18, 1.0)
-        b0, _, b2 = H.kuhn_betti(a)
-        r = H.remove_handles(a)
-        assert H.kuhn_betti(r.obj) == (b0, 0, b2), seed
-        added, removed = changes(a, r)
-        assert added == sum(len(m.voxels) for m in r.moves if m.kind == "fill")
-        assert removed == sum(len(m.voxels) for m in r.moves if m.kind != "fill")
-        for m in r.moves:
-            for v in m.voxels if m.kind == "stranded" else ():
-                b = r.obj.copy()
-                b[tuple(v)] = True
-                assert H.kuhn_betti(b) != H.kuhn_betti(r.obj), (seed, v)
+        lab, n = ndi.label(blobs(seed, 18, 1.0), H.kuhn_structure())
+        for k in range(1, n + 1):
+            a = lab == k
+            r = H.remove_handles(a)
+            states = replay(a, r.moves)
+            assert H.kuhn_betti(states[-1]) == (1, 0, 0), seed
+            assert np.array_equal(result(a, r.moves), r.obj), seed
+            assert sum(m.handles for m in r.moves) == H.kuhn_betti(states[0])[1]
+            for m, x0, x1 in zip(r.moves, states[:-1], states[1:], strict=True):
+                assert m.handles >= 1 and len(m.voxels), seed
+                d = H.kuhn_betti(x0)[1] - H.kuhn_betti(x1)[1]
+                assert d == m.handles, (seed, k, m.kind, len(m.voxels))
+            n_moves += len(r.moves)
+    assert n_moves > 300
+
+
+def holes_in_a_row() -> Bool3:
+    """A slab 3 voxels thick with three 3 x 3 holes in a row, 1 voxel apart:
+    each bar between two holes is a strand between two tunnels."""
+    a = np.zeros((22, 14, 7), bool)
+    a[2:-2, 2:-2, 2:5] = True
+    for i in (4, 8, 12):
+        a[i : i + 3, 5:8, :] = False
+    return a
+
+
+def test_a_strand_between_two_tunnels_is_cut_whole() -> None:
+    # the fault of the method before: the background front took a bar
+    # voxel by voxel and stopped short (two cuts of 2 voxels that removed no
+    # handle), and other moves removed the handles. Now each move removes one
+    a = holes_in_a_row()
+    assert H.kuhn_betti(a) == (1, 3, 0)
+    r = H.remove_handles(a)
+    states = replay(a, r.moves)
+    assert H.kuhn_betti(r.obj) == (1, 0, 0)
+    assert [m.handles for m in r.moves] == [1, 1, 1]
+    for x0, x1 in zip(states[:-1], states[1:], strict=True):
+        assert H.kuhn_betti(x0)[1] - H.kuhn_betti(x1)[1] == 1
+
+
+def test_a_voxel_can_change_twice() -> None:
+    # a later move can change a voxel back (Move); the moves in order still
+    # give the output, and a move can be undone whole by later ones
+    lab, n = ndi.label(blobs(72, 12, 0.9), H.kuhn_structure())
+    assert n == 1
+    a = lab == 1
+    r = H.remove_handles(a)
+    seen: dict[tuple[int, ...], int] = {}
+    for m in r.moves:
+        for v in map(tuple, m.voxels.tolist()):
+            seen[v] = seen.get(v, 0) + 1
+    assert max(seen.values()) == 2
+    assert np.array_equal(result(a, r.moves), r.obj)
+    net = r.obj != a
+    assert any(not net[tuple(m.voxels.T)].any() for m in r.moves)
+
+
+def test_a_cut_next_to_a_cavity_can_open_it() -> None:
+    # the caveat of the module docstring: the proof is for the object with
+    # its cavities filled; emptying them can turn a cavity into a tunnel.
+    # A square ring of a 5 x 5 bar with a void loop along its core: its
+    # cut joins the void to the outside
+    a = np.zeros((24, 24, 9), bool)
+    a[2:22, 2:22, 2:7] = True
+    a[7:17, 7:17, :] = False
+    a[4:20, 4:20, 4] = False
+    a[5:19, 5:19, 4] = True
+    a[7:17, 7:17, 4] = False
+    assert H.kuhn_betti(a) == (1, 2, 1)
+    r = H.remove_handles(a)
+    assert H.kuhn_betti(replay(a, r.moves)[-1]) == (1, 0, 0)
+    assert H.kuhn_betti(r.obj) == (1, 1, 0)
+
+
+def test_a_move_changes_its_whole_wall() -> None:
+    # the ring closed by a rod 2 x 2 x 4: the cut takes the rod's whole
+    # cross-section where the fronts met, never part of it
+    a = ring()
+    a[3:8, 13:17, 3:9] = False
+    a[5:7, 13:17, 5:7] = True
+    r = H.remove_handles(a)
+    assert H.kuhn_betti(r.obj) == (1, 0, 0)
+    assert [(m.kind, m.handles) for m in r.moves] == [("cut", 1)]
+    assert changes(a, r) == (0, 4)
 
 
 # ---------------------------------------------------------------- exact output
@@ -263,6 +361,7 @@ def digest(obj: Bool3, moves: list[H.Move]) -> str:
     h = hashlib.sha256(np.packbits(obj).tobytes() + str(obj.shape).encode())
     for m in moves:
         h.update(m.kind.encode() + np.ascontiguousarray(m.voxels, np.int64).tobytes())
+        h.update(str(m.handles).encode())
     return h.hexdigest()[:16]
 
 
@@ -304,71 +403,71 @@ def reference_digests() -> dict[str, str]:
 
 
 REFERENCE = {
-    "hole": "6bb2a14cf71aa076",
-    "bridge": "2d9cb6266a893ebe",
-    "ring": "b247ab13bb5a183a",
-    "sheets": "7adb4f5782cd5134",
-    "shell": "1fa6bccb5bf47802",
-    "slab": "e81c8ad7b20f11bd",
-    "blobs22-0": "5673df3065670b06",
-    "blobs22-1": "98f0e222786171d1",
-    "blobs22-2": "aff212d1ad2c8b1f",
-    "blobs22-3": "e29df872e9ec7a20",
-    "blobs22-4": "82eb5c91baec57ae",
-    "blobs22-5": "e5081443a14332a7",
-    "blobs22-6": "5d4fad58185a29d3",
-    "blobs22-7": "db1dc3f40b170420",
-    "blobs22-8": "fdf203da521885b5",
-    "blobs22-9": "2bd60250327a2725",
-    "blobs22-10": "83e9014149b0c8d5",
-    "blobs22-11": "8018dadc543e1883",
-    "blobs18-0": "bfe38d0d6f035b64",
-    "blobs18-1": "3e9bff85b0e8291a",
-    "blobs18-2": "9ff03e5bccccbc66",
-    "blobs18-3": "d0e115446705a81a",
-    "blobs18-4": "51c3ca2ab0ed2c68",
-    "blobs18-5": "482f1cdcf5419822",
-    "blobs18-6": "6893501b011d8247",
-    "blobs18-7": "dbfa1b1f8f1e953b",
-    "blobs18-8": "7b43dcfc4ca98ba5",
-    "blobs18-9": "316bd1e3744d2abb",
-    "blobs18-10": "b2665ce2d28d3a11",
-    "blobs18-11": "75b33dc19824d9d0",
-    "blobs18-12": "217d719645f17cee",
-    "blobs18-13": "e17f00eb648c0fae",
-    "blobs18-14": "67b87800b004b5fd",
-    "blobs18-15": "4468f51eeea6ba3d",
-    "blobs18-16": "c7bd6402ca992519",
-    "blobs18-17": "a57459889829062c",
-    "blobs18-18": "8fcda9bc35402642",
-    "blobs18-19": "a2875ed1f8130702",
-    "blobs18-20": "bb17183e247ab543",
-    "blobs18-21": "f0a75ae29c9b02e9",
-    "blobs18-22": "2604b72dd6bfad66",
-    "blobs18-23": "3fc2ae77e096a5f3",
-    "blobs18-24": "b74f9b70364ac30d",
-    "blobs18-25": "9df049d4f0f563f1",
-    "blobs18-26": "d931dff70d02fd93",
-    "blobs18-27": "051c06b3b97282ca",
-    "blobs18-28": "613043606be67eee",
-    "blobs18-29": "bd7eb2ab91442b4b",
-    "blobs18-30": "3bbea9134c92512b",
-    "blobs18-31": "ccc59d37f1520e8f",
-    "blobs18-32": "69fa5e680b94a894",
-    "blobs18-33": "46146bcb90ce5a43",
-    "blobs18-34": "f297f2186472d5a9",
-    "blobs18-35": "60cccedb275942c8",
-    "blobs18-36": "d8c5a29cde5ffccf",
-    "blobs18-37": "6be0ba64a51a85bc",
-    "blobs18-38": "cedc038049eb5bb5",
-    "blobs18-39": "9d9079dfdff62599",
-    "slab-padded": "25078be5e6bfb0d8",
+    "hole": "abb333dbd073f6b4",
+    "bridge": "d3413b58c617b183",
+    "ring": "0f43993a956832b0",
+    "sheets": "f158bb277284aea7",
+    "shell": "346d1b589648fb58",
+    "slab": "9fe0485db540fc59",
+    "blobs22-0": "8922ebe9c440afda",
+    "blobs22-1": "0c97c4dc5adab1c4",
+    "blobs22-2": "777d1434175a2c8b",
+    "blobs22-3": "ae55cfa34c8a8f42",
+    "blobs22-4": "ff143a5356926e14",
+    "blobs22-5": "9d13a9ef135d26db",
+    "blobs22-6": "653ba5bffc5a85c2",
+    "blobs22-7": "270898a934bef2d5",
+    "blobs22-8": "7599a2c606ce8a8d",
+    "blobs22-9": "c3c47836aa1d06dd",
+    "blobs22-10": "e3b42e9decef2437",
+    "blobs22-11": "e6ab96832c070023",
+    "blobs18-0": "883f4a631dbc4a3e",
+    "blobs18-1": "67f1af2e79fab488",
+    "blobs18-2": "cd17d1a503ba5b1a",
+    "blobs18-3": "cedead5d675b97f6",
+    "blobs18-4": "78d6d9327157f2ed",
+    "blobs18-5": "da2f3afa6df34f75",
+    "blobs18-6": "34e2d9916efaded6",
+    "blobs18-7": "a14e20f2d521bd4f",
+    "blobs18-8": "37789ef61b56570d",
+    "blobs18-9": "60f07e7e768c624a",
+    "blobs18-10": "e509de2ffddeb227",
+    "blobs18-11": "84c81674ed68ff38",
+    "blobs18-12": "1d96c9d875d6327b",
+    "blobs18-13": "16a7a90791db77e8",
+    "blobs18-14": "a8a5ae9fdd2838bd",
+    "blobs18-15": "24347e230bd9a5b5",
+    "blobs18-16": "7f60b17cf40765be",
+    "blobs18-17": "4b5ea30f5f792eb4",
+    "blobs18-18": "f09dd9756e9226b4",
+    "blobs18-19": "2411c9851f519a93",
+    "blobs18-20": "79960b34672b04e6",
+    "blobs18-21": "6491299b1d24b6e7",
+    "blobs18-22": "e56eb2507643167d",
+    "blobs18-23": "6f771f13f26e31cf",
+    "blobs18-24": "879c43cbdda11c21",
+    "blobs18-25": "29faa65e1b79bb29",
+    "blobs18-26": "a93095e90035add3",
+    "blobs18-27": "a8a48308776b9828",
+    "blobs18-28": "eb890286922b2557",
+    "blobs18-29": "40297acd9496db3c",
+    "blobs18-30": "4ac05c4c757bdc4b",
+    "blobs18-31": "37471b4ef7f3fed6",
+    "blobs18-32": "21b9fdf2a3af97e4",
+    "blobs18-33": "555a8c37933df83d",
+    "blobs18-34": "2aba4003f7d7a333",
+    "blobs18-35": "1c6b7b9370cc08ce",
+    "blobs18-36": "9af3d8ae7d6c15e1",
+    "blobs18-37": "a8beac53144668f9",
+    "blobs18-38": "15987a9a7641dcb3",
+    "blobs18-39": "6a22dafd4c2c262e",
+    "slab-padded": "31ca961f358b3c0f",
 }
 
 
 def test_output_is_the_reference_output() -> None:
-    # exact output of the one-wall-per-pass loop, pinned before its
-    # per-pass work was cut down: any change in the order of claims shows here
+    # exact output of the whole-wall moves: any change in the order of the
+    # claims or the moves shows here
     assert H.kuhn_betti(perforated_slab(16, 16)) == (1, 16, 0)
     assert reference_digests() == REFERENCE
 

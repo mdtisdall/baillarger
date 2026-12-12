@@ -10,8 +10,10 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 from scipy import ndimage as ndi
+from test_handles import blobs
 
 from baillarger import bids, white_dseg, white_surf
+from baillarger.fix_diff import table_rows
 from baillarger.handles import KUHN_OFFSETS, kuhn_betti, kuhn_structure
 from baillarger.mesh import marching_tetrahedra
 
@@ -418,3 +420,25 @@ def test_manual_pieces_of_far_apart_voxels_on_a_large_grid() -> None:
     idx = np.array([0, 1, 10_000 * 10_000 * 10_000 - 1], np.int64)
     got = white_dseg.manual_pieces(idx, shape)
     assert [g.tolist() for g in got] == [[0, 1], [idx[-1]]]
+
+
+def test_a_handle_move_that_later_moves_undo_is_a_fix_with_no_voxel() -> None:
+    # a later handle move can change a move's voxels back (handles.Move): the
+    # fix keeps its id and its wall, has no voxel in the diff, and its table
+    # row has no centre
+    lab, n = ndi.label(blobs(72, 12, 0.9), kuhn_structure())
+    assert n == 1
+    a = np.where(np.pad(lab == 1, 4), 41, 0).astype(np.int16)
+    t = white_dseg.wm_topo(a, (1.0, 1.0, 1.0))
+    assert t.betti_after == (1, 0, 0)
+    handle = [f for f in t.fix_list if f.kind.startswith("handle")]
+    empty = [f for f in handle if not len(f.index)]
+    assert empty and all(f.wall is not None and f.wall > 0 for f in empty)
+    rows = {r["id"]: r for r in table_rows(t.fix_list, a.shape, np.eye(4))}
+    for f in empty:
+        r = rows[f.id]
+        assert r["voxels"] == 0 and r["wall"] == f.wall
+        assert all(r.get(c) is None for c in ("i", "j", "k", "x", "z_max"))
+    changed = sum(len(f.index) for f in handle)
+    walls = sum(f.wall or 0 for f in handle)
+    assert changed == int(np.isin(t.fixes, (1, 2)).sum()) < walls

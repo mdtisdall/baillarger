@@ -28,7 +28,8 @@ voxel in its tetrahedra) decides: the voxel is simple exactly when the object
 neighbours form one connected piece of the link and the background
 neighbours form one connected piece. A table of the 2^14 cases gives the test.
 
-remove_handles makes b1 = 0 and keeps b0 and b2. It treats each object
+remove_handles makes b1 = 0 and keeps b0 and b2 for an object without
+cavities (the caveat below). It treats each object
 component on its own, with the other components as background (one
 background front could not separate two components without changing its own
 topology), and returns the union. For one component it grows two regions,
@@ -45,36 +46,71 @@ each only by simple points, so each keeps its topology:
    a wall across the handle's bridge, near its thinnest place, and the background
    front meets itself at a wall across its tunnel. The walls stay unclaimed.
 2. The unclaimed voxels are split into walls (connected pieces of one phase).
-   The smallest wall, in voxels, is claimed by the other phase's front: an
-   object wall by the background (a cut), a background wall by the object
-   front (a fill). Then both phases claim what they can of their own
-   unclaimed voxels again: the partner wall of the handle just resolved now
-   joins its own phase, so nothing else changes there. Repeat until no wall
-   is left. Ties go to the cut, then to the wall with the lowest voxel index.
+   Each wall W of front F carries h(W) handles (below). Every wall with
+   h = 0 joins its own front whole, which changes no voxel. Otherwise the
+   first wall in order (fewest verified voxels, then fewest voxels, then the
+   cut, then the lowest voxel index) changes phase whole: an object wall
+   becomes background (a cut), a background wall becomes object (a fill).
+   This removes exactly h(W) handles. Its voxels are then unclaimed voxels of
+   their new phase, and both fronts grow again by simple points. Repeat until
+   no voxel is unclaimed.
 
-3. Where an object wall and a background wall touch, they can block each
-   other: no single voxel of either is simple for either front (and in a
-   simple pair, no single voxel of one wall is). When no wall can be claimed
-   voxel by voxel, sets are claimed whole, smallest first: a wall, two
-   touching walls of opposite phase, or a whole cluster of touching walls,
-   by the front that changes fewer voxels, if the front's homology stays the
-   same (_set_simple).
-4. When nothing more can be claimed, the unclaimed background stays
-   background and the unclaimed object voxels join the object front where
-   they are simple for it. The rest are removed and reported as a 'stranded'
-   move: each of them, put back alone, would make a handle. (In a ring of
-   walls, keeping some of them could change fewer voxels; that search is not
-   made.)
+So each handle is resolved by a cut or a fill of a whole wall where the
+fronts met, the smaller one first. The result is the object front with the
+cavities emptied again. The union of the components keeps b1 = 0 unless a
+fill of one component touches another (not checked here;
+baillarger.white_dseg.wm_topo checks it).
 
-So each handle is resolved by whichever of cut or fill changes fewer voxels,
-measured on the walls where the fronts met. The result is the object front
-voxels with the cavities emptied again.
-Every step of every front is a simple point, so the object front stays a
-ball: the result has no handle by construction, whatever the order of the
-steps. The union of the components keeps that unless a fill of one component
-touches another (not checked here; baillarger.white_dseg.wm_topo checks it).
+Caveat: cavities. The proof below is for the object with its cavities
+filled. Emptying them again at the end is not covered: a cut that holds a
+cavity voxel or runs next to a cavity can join the cavity to the outside,
+which turns it into a tunnel (b1 > 0, b2 lower). The method before had the
+same limit. baillarger.white_dseg.wm_topo fills the mask's cavities before it
+calls remove_handles and refuses a result with b1 or b2 above 0, so the
+pipeline does not meet this case.
+
+Why it is exact. Write K(S) for the full subcomplex on the voxels S, and the
+object phase P for the object front and the unclaimed object voxels (the
+object as it now is). Invariants: each front has the homology it started with
+(the object front (1, 0, 0), the background front, with the border, (1, 0,
+1)); each phase is connected and the background phase reaches the border.
+
+- Two walls of one phase never touch (they would be one wall), so the
+  neighbours of a wall are in its own front or in the other phase. A wall
+  with all its neighbours in its own front would be a new cavity of that
+  front. So every wall touches the other phase, and, its phase being
+  connected, its own front: a phase change keeps both phases connected.
+- h(W) = chi(N) - chi(N + W), with N the voxels of F next to W. A simplex of
+  K(F + W) with a vertex in W has all its vertices in W + N, so K(F + W) is
+  the union of K(F) and K(W + N), which meet in K(N), and chi is additive:
+  chi(F + W) = chi(F) - h(W). F + W is connected. It has no new cavity: the
+  other phase is connected and holds the other front, so a new cavity would
+  hold only walls of F's phase; these do not touch W, so it would be a
+  cavity of F. So h(W) = b1(F + W) - b1(F) = b1(F + W) >= 0, the handles
+  that W adds to F, and it needs only a box round W.
+- The walls of one phase do not touch, so the same additivity over all of
+  them gives chi(P) = chi(F) - sum of h over the object walls. P is
+  connected and, as the complement of a connected background phase that
+  reaches the border, has no cavity; so b0 and b2 of P are those of F, and
+  b1(P) is the sum of h. The background phase likewise (its b2 is 1, that of
+  its front: the border round the object). b1 of the two phases is the same
+  (Alexander duality).
+- A wall with h = 0 joined whole keeps the front's homology. A wall that
+  changes phase takes its h(W) handles out of the sum of its phase and leaves
+  the other walls' h alone, so b1(P) falls by h(W) >= 1. Growth by simple
+  points changes no phase and keeps both fronts' homology.
+- So the loop ends after at most b1 phase changes, each pass claims voxels or
+  removes a handle, and when b1(P) = 0 every wall has h = 0 and joins its
+  front. Nothing is left unclaimed, and the result, before the cavities are
+  emptied, is the object front: (1, 0, 0).
+
+A wall claimed voxel by voxel by the other front (the method before) can stop
+short where no single voxel is simple for it; the handle then stays, the
+voxels taken are changed for nothing, and a later fill removes the handle from
+the other side. Moving whole walls cannot do that.
 """
 
+import hashlib
 import itertools
 from dataclasses import dataclass
 
@@ -319,36 +355,16 @@ def _grow(
     return n
 
 
-@njit
-def _claim(
-    state: npt.NDArray[np.uint8], wall: Int, front: int, offs: Int, simple: Bool
-) -> int:
-    """Claim the unclaimed voxels of wall for front, by simple points, sweeping
-    until nothing more joins. Returns the number claimed."""
-    n = 0
-    progress = True
-    while progress:
-        progress = False
-        for i in wall:
-            if state[i] != _U:
-                continue
-            m = _link_mask(state, i, front, offs)
-            if m != 0 and simple[m]:
-                state[i] = front
-                n += 1
-                progress = True
-    return n
-
-
 @dataclass(frozen=True)
 class Move:
-    """One change: kind 'cut' (object voxels removed: a wall claimed by the
-    background), 'fill' (background voxels added: a wall claimed by an object
-    front) or 'stranded' (object voxels no front could claim, removed), and its
-    voxels (n, 3), in the coordinates of the input array."""
+    """One change: kind 'cut' (an object wall becomes background) or 'fill' (a
+    background wall becomes object), its voxels (n, 3), in the coordinates of
+    the input array, and the handles that it removed. A later move can change
+    a voxel back."""
 
     kind: str
     voxels: npt.NDArray[np.intp]
+    handles: int
 
 
 @dataclass(frozen=True)
@@ -357,21 +373,17 @@ class HandleRemoval:
 
     obj: Bool
     moves: list[Move]
-    #: object voxels that no front could claim (removed; also the 'stranded' move)
-    stranded: int
 
 
 def _walls(
     u: Int,
     phase: npt.NDArray[np.uint8],
     offs: Int,
-    mixed: bool = False,
     ver: Bool | None = None,
 ) -> list[Int]:
-    """Connected pieces (Kuhn adjacency, one phase, or both phases together
-    when mixed) of the voxels u (sorted flat indices: the unclaimed voxels),
-    fewest verified voxels (ver, flat) first, then smallest; ties: object
-    walls first, then lowest index."""
+    """Connected pieces (Kuhn adjacency, one phase) of the voxels u (sorted
+    flat indices: the unclaimed voxels), fewest verified voxels (ver, flat)
+    first, then smallest; ties: object walls first, then lowest index."""
     if not u.size:
         return []
     ph = phase[u]
@@ -379,7 +391,7 @@ def _walls(
     for o in offs:
         j = np.searchsorted(u, u + o)
         j = np.minimum(j, u.size - 1)
-        hit = (u[j] == u + o) & (mixed | (ph[j] == ph))
+        hit = (u[j] == u + o) & (ph[j] == ph)
         rows.append(np.flatnonzero(hit))
         cols.append(j[hit])
     r, c = np.concatenate(rows), np.concatenate(cols)
@@ -399,68 +411,17 @@ def _walls(
     )
 
 
-def _set_simple(state: npt.NDArray[np.uint8], front: int, p: Int) -> bool:
-    """Whether front can claim the voxels p (flat indices into the 3-D state)
-    all at once without changing its homology. With N the front voxels next
-    to p, the front with p is the union of the front and the full subcomplex
-    on p and N, which meet in the full subcomplex on N; when both of those are
-    acyclic, Mayer-Vietoris gives the front's homology unchanged. For one
-    voxel this is the simple-point test; it also takes the clusters of which
-    no single voxel is simple (a simple pair, or an object wall and a
-    background wall that block each other)."""
-    q = np.stack(np.unravel_index(p, state.shape), 1)
+def _wall_handles(state: npt.NDArray[np.uint8], front: int, w: Int) -> int:
+    """h(W) of the module docstring: the handles that the voxels w (flat
+    indices into the 3-D state, a wall of front's phase) add to front if it
+    takes them whole, chi(N) - chi(N + w), N the front voxels next to w."""
+    q = np.stack(np.unravel_index(w, state.shape), 1)
     lo, hi = q.min(0) - 2, q.max(0) + 3
     sub = state[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]]
     pm = np.zeros(sub.shape, bool)
     pm[tuple((q - lo).T)] = True
     n = ndi.binary_dilation(pm, kuhn_structure()) & (sub == front) & ~pm
-    return bool(n.any()) and kuhn_betti(n) == kuhn_betti(n | pm) == (1, 0, 0)
-
-
-def _resolve_cluster(
-    state: npt.NDArray[np.uint8],
-    phase: npt.NDArray[np.uint8],
-    offs: Int,
-    shape: tuple[int, ...],
-    u: Int,
-    ver: Bool,
-) -> Move | None | bool:
-    """When no wall can be claimed voxel by voxel: claim the smallest set of
-    unclaimed voxels that one front can take whole (_set_simple), by the front
-    that changes fewer voxels (ties: the background, a cut). The sets tried
-    are the walls, the pairs of touching walls of opposite phase and the
-    clusters (Kuhn-connected pieces of both phases; a ring of walls is one
-    that no front can take whole). u: the unclaimed voxels (sorted flat
-    indices). Sets with fewer verified voxels (ver, flat) go first; ties in
-    size: lowest index. Returns the
-    move, None if nothing changed (a set of one phase claimed by its own
-    front), or False if no set can be claimed."""
-    s3 = state.reshape(shape)
-    walls = _walls(u, phase, offs, ver=ver)
-    lab = np.full(state.size, -1, np.int64)
-    for k, w in enumerate(walls):
-        lab[w] = k
-    pairs = set()
-    for k, w in enumerate(walls):
-        nb = lab[(w[:, None] + offs[None, :]).ravel()]
-        for j in np.unique(nb[nb > k]).tolist():
-            if phase[walls[j][0]] != phase[w[0]]:
-                pairs.add((k, j))
-    sets = walls + [np.sort(np.r_[walls[k], walls[j]]) for k, j in sorted(pairs)]
-    sets += [c for c in _walls(u, phase, offs, mixed=True) if len(c) > 1]
-    for c in sorted(sets, key=lambda c: (int(ver[c].sum()), c.size, int(c[0]))):
-        n_obj = int((phase[c] == _OBJ).sum())
-        options = sorted(
-            ((n_obj, _BG, _OBJ, "cut"), (c.size - n_obj, _OBJ, _BG, "fill"))
-        )
-        for changed, front, lose, kind in options:
-            if _set_simple(s3, front, c):
-                state[c] = front
-                if not changed:
-                    return None
-                taken = c[phase[c] == lose]
-                return Move(kind, np.stack(np.unravel_index(taken, shape), 1) - 2)
-    return False
+    return kuhn_euler(n) - kuhn_euler(n | pm)
 
 
 def _remove_one(obj: Bool, verified: Bool | None = None) -> tuple[Bool, list[Move]]:
@@ -501,45 +462,40 @@ def _remove_one(obj: Bool, verified: Bool | None = None) -> tuple[Bool, list[Mov
 
     # u: the unclaimed voxels, sorted. Voxels are only ever claimed, so each
     # pass refreshes u from its last value instead of from the whole array.
+    # h(W) depends only on W, its phase and the state of its neighbours, so it
+    # is kept for a wall that comes back unchanged.
     u = np.flatnonzero(st == _U)
+    known: dict[bytes, int] = {}
     moves: list[Move] = []
-    while True:
-        u = u[st[u] == _U]
+    while u.size:
         walls = _walls(u, ph, offs, ver=ver)
-        done = False
+        hs = []
         for w in walls:
+            nb = (w[:, None] + offs[None, :]).ravel()
+            key = hashlib.blake2b(
+                w.tobytes() + ph[w[:1]].tobytes() + st[nb].tobytes(), digest_size=16
+            ).digest()
+            if key not in known:
+                known[key] = _wall_handles(state, int(ph[w[0]]), w)
+            if known[key] < 0:
+                raise AssertionError("a wall with fewer than 0 handles")
+            hs.append(known[key])
+        free = [w for w, h in zip(walls, hs, strict=True) if h == 0]
+        for w in free:
+            st[w] = ph[w[0]]
+        if not free:
+            w, h = walls[0], hs[0]
             own = int(ph[w[0]])
             other = _BG if own == _OBJ else _OBJ
-            got = np.array([i for i in w if st[i] == _U], np.int64)
-            if not _claim(st, w, other, offs, SIMPLE):
-                continue
-            taken = got[st[got] == other]
-            vox = np.stack(np.unravel_index(taken, x.shape), 1) - 2
-            moves.append(Move("cut" if own == _OBJ else "fill", vox))
-            u = u[st[u] == _U]
-            _grow(st, ph, dd, u, offs, SIMPLE, dmax, queued, ver)
-            done = True
-            break
-        if not done:
-            m = _resolve_cluster(st, ph, offs, x.shape, u, ver)
-            if m is False:
-                break
-            if isinstance(m, Move):
-                moves.append(m)
-            u = u[st[u] == _U]
-            _grow(st, ph, dd, u, offs, SIMPLE, dmax, queued, ver)
+            if not (ph[(w[:, None] + offs[None, :]).ravel()] == other).any():
+                raise AssertionError("a wall that does not touch the other phase")
+            ph[w] = other
+            vox = np.stack(np.unravel_index(w, x.shape), 1) - 2
+            moves.append(Move("cut" if own == _OBJ else "fill", vox, h))
+        u = u[st[u] == _U]
+        _grow(st, ph, dd, u, offs, SIMPLE, dmax, queued, ver)
+        u = u[st[u] == _U]
 
-    # the rest of the background stays background; the rest of the object
-    # joins the object front where it can (simple for it, alone or as a
-    # cluster), and what cannot is removed
-    st[(st == _U) & (ph == _BG)] = _BG
-    _claim(st, np.flatnonzero(st == _U), _OBJ, offs, SIMPLE)
-    for c in _walls(np.flatnonzero(st == _U), ph, offs):
-        if _set_simple(state, _OBJ, c):
-            st[c] = _OBJ
-    left = np.argwhere((state == _U) & x) - 2
-    if len(left):
-        moves.append(Move("stranded", left))
     out = (state == _OBJ) & ~cavity
     return out[2:-2, 2:-2, 2:-2], moves
 
@@ -548,11 +504,11 @@ def remove_handles(
     obj: npt.ArrayLike, verified: npt.ArrayLike | None = None
 ) -> HandleRemoval:
     """Remove every handle of the object (3D bool) with the Kuhn adjacency,
-    keeping its components and cavities: each handle is cut or filled,
-    whichever changes fewer voxels (module docstring). Outside the array is
-    background. verified (3D bool, the shape of obj): the voxels that an
+    keeping its components and cavities: each handle is cut or filled, a whole
+    wall where the fronts met, the smaller first (module docstring). Outside
+    the array is background. verified (3D bool, the shape of obj): the voxels that an
     answer set. They change last: they join their own front before other
-    voxels, and a wall with fewer of them is claimed first. With None, no
+    voxels, and a wall with fewer of them changes phase first. With None, no
     voxel is verified."""
     a = np.asarray(obj, bool)
     v = np.zeros(a.shape, bool) if verified is None else np.asarray(verified, bool)
@@ -569,6 +525,5 @@ def remove_handles(
         box = tuple(slice(int(p), int(q)) for p, q in zip(lo, hi, strict=True))
         got, mv = _remove_one(lab[box] == k, v[box])
         out[box] |= got
-        moves += [Move(m.kind, m.voxels + lo) for m in mv]
-    stranded = sum(len(m.voxels) for m in moves if m.kind == "stranded")
-    return HandleRemoval(out, moves, stranded)
+        moves += [Move(m.kind, m.voxels + lo, m.handles) for m in mv]
+    return HandleRemoval(out, moves)

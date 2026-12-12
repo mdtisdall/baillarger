@@ -177,8 +177,9 @@ def fix_voxels(rows: Rows, fix_id: int) -> tuple[Int, Int]:
 @dataclass(frozen=True)
 class Fix:
     """One fix: its id, kind (a value of baillarger.white_dseg.FIXES), the
-    linear indices of the voxels that it changed last, the size of its wall
-    (voxels claimed by the other front; None if the fix has no wall) and the
+    linear indices of the voxels that it changed last (none for a handle move
+    whose voxels later moves all changed back), the size of its wall (the
+    voxels that changed phase; None if the fix has no wall) and the
     number of edited voxels that it changes (None if none)."""
 
     id: int

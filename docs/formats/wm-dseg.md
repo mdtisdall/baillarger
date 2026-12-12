@@ -62,7 +62,8 @@ stays.
 1. Cavities of the mask (background components, Kuhn adjacency, that do not
    reach the border of the mask's bounding box plus 2 voxels) are filled.
 2. Handles are removed (`baillarger.handles.remove_handles`): each is cut or
-   filled, whichever changes fewer voxels.
+   filled, a whole wall where the two fronts met, the smaller first. Each
+   move removes at least one handle.
 3. Cavity and handle fills get the WM label. Each cut voxel gets the label
    of the nearest voxel (Euclidean, mm) that is outside the corrected mask
    and not cut.
@@ -101,7 +102,7 @@ has an integer id, from 1, in this order:
 1. each piece of the edited voxels whose label differs from the input
    (26-adjacency), in the order of `scipy.ndimage.label`;
 2. each handle move, in the order that `remove_handles` makes them (kind
-   `handle_cut` for a cut or stranded voxels, `handle_fill` for a fill);
+   `handle_cut` for a cut, `handle_fill` for a fill);
 3. each cavity (a connected piece of the cavity fill, Kuhn adjacency), in
    the order of `scipy.ndimage.label`;
 4. each small piece, in the order of `scipy.ndimage.label`.
@@ -110,7 +111,10 @@ The same input gives the same ids. The steps run in another order: the
 edits, the cavity fill, the handle moves, the small pieces. A voxel
 belongs to the fix that changed it last in that order. A voxel whose new
 label is its old label is in no fix (for example a cavity voxel that a
-handle cut then gives back its old label).
+handle cut then gives back its old label). A later handle move can change a
+voxel back (a cut, then a fill over it), so a handle fix can have no voxel
+left: its row has `voxels` 0 and `i`, `j`, `k`, `x` ... `z_max` `n/a`, and
+`wall` and the `Moves` counts can add up to more than the voxels changed.
 
 ### The fix table
 
@@ -123,9 +127,9 @@ fix, in id order. `n/a` marks a value that the fix does not have.
 | `kind` | string | `manual_edit`, `handle_cut`, `handle_fill`, `cavity_fill` or `small_piece` (the names of the image's values) |
 | `voxels` | integer | The voxels that the fix changed last. For a fix other than `manual_edit`, its rows in the diff. For `manual_edit`, the piece's voxels that no fix then changes |
 | `i`, `j`, `k` | integer | The voxel of the fix that is nearest its centroid (0-based, on the grid; ties: the lowest linear index); `n/a` with no voxel |
-| `x`, `y`, `z` | number | The centroid of the voxel centres, in mm (the input's affine) |
-| `x_min` ... `z_max` | number | The bounding box of the voxel centres, in mm, per axis of mm |
-| `wall` | integer | For a handle move: the voxels of its wall that the other front claimed (the move's voxels); `n/a` for the other kinds |
+| `x`, `y`, `z` | number | The centroid of the voxel centres, in mm (the input's affine); `n/a` with no voxel |
+| `x_min` ... `z_max` | number | The bounding box of the voxel centres, in mm, per axis of mm; `n/a` with no voxel |
+| `wall` | integer | For a handle move: the voxels of the wall that changed phase (the move's voxels; a later move can change some of them back); `n/a` for the other kinds |
 | `overrides` | integer | The number of edited voxels (voxels of the label edits) that the fix changes; `n/a` if none. Always `n/a` for `manual_edit` |
 
 The sum of `voxels` over the fixes of each kind is the count of that kind's
@@ -185,7 +189,7 @@ Handle removal changes the edited voxels last. The edited voxels are every
 voxel of the diff, also a voxel whose edit is its input label. They go to
 `remove_handles(obj, verified)` as its `verified` mask: an edited voxel
 joins its own front before the other voxels, and a wall with fewer edited
-voxels is claimed first. Where a fix still changes edited voxels, its row in the fix table
+voxels changes phase first. Where a fix still changes edited voxels, its row in the fix table
 gives their number in `overrides`. To accept such a fix, the user writes the
 fix's labels into the label edits; the next run then has no override there.
 Each piece of the edited voxels whose label differs from the input
@@ -216,12 +220,12 @@ costs a `dseg` run.
 | `BettiAfter` | array of integers | yes | (b0, b1, b2) of the corrected mask |
 | `CavityVoxels` | integer | yes | Voxels set to `WMLabel` by the cavity fill |
 | `HandleFillVoxels` | integer | yes | Voxels set to `WMLabel` by handle fills |
-| `HandleCutVoxels` | integer | yes | Voxels cut from the mask (cuts and stranded voxels) |
+| `HandleCutVoxels` | integer | yes | Voxels cut from the mask |
 | `CutLabels` | object | yes | New label of the cut voxels (as a string): number of voxels |
 | `SmallPieces` | integer | yes | Pieces removed by step 4 (small pieces) |
 | `SmallPieceVoxels` | integer | yes | Voxels of those pieces: their value is 5 in the fixes image |
 | `ManualVoxels` | integer | yes | Edited voxels whose label differs from the input (0 without `--edits`) |
-| `Moves` | array of objects | yes | Per `manual_edit` fix, then per handle move, then per small piece: `Kind` (`manual`, `cut`, `fill`, `stranded` or `small_piece`), `Voxels` (count) and `Centre` (0-based voxel of the grid) |
+| `Moves` | array of objects | yes | Per `manual_edit` fix, then per handle move, then per small piece: `Kind` (`manual`, `cut`, `fill` or `small_piece`), `Voxels` (count; for a handle move, its wall: a later move can change some back) and `Centre` (0-based voxel of the grid) |
 
 ## Sidecar keys: wm-dseg-fixes/1
 
