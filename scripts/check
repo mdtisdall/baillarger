@@ -19,11 +19,10 @@
 #                                             # tests only: group 2 of 4
 #
 # pytest-split forms the groups from the times in .test_durations. xdist adds
-# the group name to the test ids of a marked module, so store the times with
-# the same --dist, with one thread for each worker as in CI:
-#   NUMBA_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-#     MKL_NUM_THREADS=1 uv run pytest -n auto --dist loadgroup \
-#     --store-durations --clean-durations
+# the group name to the test ids of a marked module, so the times must be
+# stored with the same --dist. Times from a laptop do not balance the CI
+# groups (numba compiles each kernel again on a runner), so the file is to be
+# stored from CI runs; until then it stays as it is.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
