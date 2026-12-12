@@ -291,7 +291,9 @@ def _phase2(x, shape, state, n, coh, tau, s, w, la, D, b, R, d, mode, lamin, gf,
     return tx
 
 
-@njit(cache=True)
+# no cache: it compiles in topology.is_simple and topology's tables, which
+# numba's cache does not track (tests/test_numba_cache.py)
+@njit
 def _march(shape, state, obj, n, coh, tau, s, w, la, D, b, R, d, blend, capped, mode, lamin, tau_stop,
            topo, order_s, use_geo, gf, gv):
     """order_s: order the heap by s (phase 1, the geometry) instead of tau. use_geo: phase 2, with

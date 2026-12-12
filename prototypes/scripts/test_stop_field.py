@@ -76,7 +76,9 @@ def stop_energy(c: np.ndarray, geo: dict[str, Any], F: np.ndarray, nv: int, h: f
     return e, grad
 
 
-@nb.njit(cache=True)
+# no cache: it compiles in sigma_band._closest_on_triangle, which numba's
+# cache does not track (tests/test_numba_cache.py)
+@nb.njit
 def _band_pairs(V: np.ndarray, F: np.ndarray, vox: np.ndarray, shape: np.ndarray, band: float,
                 lin: np.ndarray, face: np.ndarray, d2: np.ndarray) -> int:
     """Every (voxel, face) pair with the voxel centre within band (mm) of

@@ -967,7 +967,9 @@ def _gap_scan(
     return dmin, pairs
 
 
-@njit(cache=True)
+# no cache: it compiles in mesh_intersect._tt, which numba's cache does not
+# track (tests/test_numba_cache.py)
+@njit
 def _check_kernel(
     M: _Live,
     K: _Marks,

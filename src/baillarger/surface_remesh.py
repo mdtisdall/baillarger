@@ -406,7 +406,9 @@ class _Assignment:
     removed: set[int]
 
 
-@njit(cache=True)
+# no cache: it compiles in mesh_checks.live_edge_faces and live_neighbours,
+# which numba's cache does not track (tests/test_numba_cache.py)
+@njit
 def _flip_next(
     F: Int, vhead: Int, cnext: Int, rim: Bool, E: Int, start: int
 ) -> tuple[int, int, int, int, int, int, int]:
