@@ -50,7 +50,8 @@
 // re-marched: the blocks of the edits (working blocks; the pane asks only for those that changed after its revision) and
 // the blocks of the strokes (preview blocks). The 3D view shows them in place of the surface's blocks at the level "true
 // surface" (VIEWER.hide hides the surface there): working blocks blue, preview blocks green. The slices draw their cut
-// (/review/surface-preview/cut, viewer.outlines.plane_cut) in green over the surface's yellow outline. The preview is
+// (/review/surface-preview/cut, viewer.outlines.plane_cut) in pink over the surface's yellow outline (not green: the
+// fixes image fills manual edits green), and the volume pane's key names the line while the preview is on. The preview is
 // approximate; regenerate is exact. Key v (or the button) shows the 3D view in place of this pane, and back.
 //
 // Timing: opening a site starts its reviewer time; submit sends the seconds from opening to submitting. A scribble's time
@@ -66,7 +67,7 @@ const COL = { answer: "rgba(64, 224, 255, 0.85)", correction: "rgba(255, 140, 0,
   pending: "rgba(255, 0, 255, 0.95)", proposal: "rgba(255, 210, 63, 0.95)" };
 const STROKE_RGB = { wm: [245, 245, 245], cortex: [255, 70, 90], outside: [70, 140, 255], input: [255, 0, 255] };
 const PREVIEW_POLL_MS = 400;
-const SURF_COL = { cut: "rgba(64, 255, 128, 0.95)", working: [0.45, 0.7, 1.0], preview: [0.3, 1.0, 0.5] };
+const SURF_COL = { cut: "rgba(255, 120, 190, 0.95)", working: [0.45, 0.7, 1.0], preview: [0.3, 1.0, 0.5] };
 // the most preview voxels drawn on one tile; above it the tile draws the first MAX_DRAWN and says so. Measured with R.bench
 // on the laptop (Chrome, 1200 x 800): 13,189 squares in 3.3 ms, so 50,000 take about 12.5 ms, within one frame at 60 fps
 const MAX_DRAWN = 50000;
@@ -153,7 +154,8 @@ function pane() {
   $("rvssub").onclick = submitStrokes; $("rvsclr").onclick = clearStrokes; $("rvundo").onclick = undo;
   $("rvaccept").onclick = accept;
   $("rvgrow").onchange = () => setGrow($("rvgrow").checked);
-  $("rvspon").onchange = () => { R.sp.on = $("rvspon").checked; if (R.sp.on) surfacePreview(); else { R.sp.seq++; showSurface(); } };
+  $("rvspon").onchange = () => { R.sp.on = $("rvspon").checked; if (window.OVL) window.OVL.key();
+    if (R.sp.on) surfacePreview(); else { R.sp.seq++; showSurface(); } };
   $("rv3d").onclick = () => show3d(!R.sp.show3d);
 }
 function clearStrokes() { R.strokes = []; R.stroke = null; dropProposal(); strokesInfo(); R.api.draw(); strokesPreview(); surfacePreview(); }
@@ -669,6 +671,7 @@ const hooks = {
     R.api = api;
     let q; try { q = await getj("/review/queue"); } catch { return; }   // no review on this server
     R.on = true; R.A = q.affine; R.inv = api.affInv(q.affine); R.meta = q; pane();
+    if (window.OVL) { window.OVL.lines.push({ name: "surface preview", css: SURF_COL.cut, shown: () => R.sp.on }); window.OVL.key(); }
     R.vs = Math.min(...[0, 1, 2].map(k => Math.hypot(R.A[0][k], R.A[1][k], R.A[2][k])));   // the finest voxel spacing, mm
     if (q.paint_only) { $("rvmode").querySelector('option[value="scribble"]').remove(); $("rvsite").style.display = "none"; }
     setMode("paint", true);

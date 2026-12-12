@@ -5,7 +5,9 @@
 //
 // Label layers: the choice "WM mask + fixes" (the default when the server has both) shows the WM mask (/volume/wm: the
 // white surface's filled labels) with the fixes image over it (handle cuts, handle fills, cavity fills); one opacity slider acts on
-// every shown layer. A key under the bar names the colours of each shown layer with a small table.
+// every shown layer. A key under the bar names the colours of each shown layer with a small table (filled swatches), then
+// the lines drawn on the slices that are on (thin swatches): OVL.lines, to which other plug-ins add their own lines and
+// call OVL.key() when one turns on or off.
 //
 // Each label volume (/volume/list, kind "labels") is its own brick pyramid on its own grid: a page table and
 // an atlas (R16I or R32I: labels are never float) of its own, with its own level for each tile (its voxels at least one CSS
@@ -178,6 +180,12 @@ class Layer {   // one label volume on the brick pane
 const OVL = window.OVL = { api: null, vols: [], layers: new Map(), show: [], alpha: 0.5, edge: false, outlines: true,
                            ocache: new Map(), otimer: 0, cursor: null, ostat: new Map(),
                            sigma: { steps: [], step: null, on: true, cache: new Map(), follow: true } };
+// the lines on the slices, for the key: name, colour (CSS), and whether it is drawn now
+const OUTLINE_COL = "rgb(255, 210, 63)", SIGMA_COL = "rgb(64, 224, 255)";
+OVL.lines = [
+  { name: "white surface", css: OUTLINE_COL, shown: () => OVL.outlines },
+  { name: "Σ", css: SIGMA_COL, shown: () => OVL.sigma.on && OVL.sigma.step !== null },
+];
 const CHOICES = { none: [], wm: ["wm", "fixes"], labels: ["labels"], fixes: ["fixes"], both: ["labels", "fixes"] };
 const CHOICE_TEXT = { wm: "WM mask + fixes", both: "labels + fixes" };
 const KEY_MAX = 8;   // a layer whose table has at most this many values gets a key
@@ -199,11 +207,13 @@ async function choose(v) {
   if (names.length) OVL.api.log(`overlay ${names.join(" + ")} ready (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
   key(); hooks.update(); OVL.api.draw();
 }
-function key() {   // the colours of the shown layers with small tables
-  const el = OVL.api.$("bvkey"); if (!el) return;
+function key() {   // the colours of the shown layers with small tables, then the lines that are drawn
+  const el = OVL.api && OVL.api.$("bvkey"); if (!el) return;
   const css = rgba => `rgb(${rgba[0]}, ${rgba[1]}, ${rgba[2]})`;
   const parts = OVL.show.filter(l => l.table.size <= KEY_MAX).flatMap(l => [...l.table].map(([v, e]) =>
     `<span title="${l.name} ${v}"><span class="sw" style="height:8px;background:${css(e.rgba)}"></span>${e.name.replace(/_/g, " ")}</span>`));
+  for (const ln of OVL.lines) if (ln.shown())
+    parts.push(`<span title="a line on the slices"><span class="sw" style="height:2px;background:${ln.css}"></span>${ln.name}</span>`);
   el.innerHTML = parts.join(""); el.style.display = parts.length ? "" : "none";
 }
 function controls() {
@@ -221,7 +231,7 @@ function controls() {
   $("ovsel").onchange = () => choose($("ovsel").value);
   $("ovop").oninput = () => { OVL.alpha = Number($("ovop").value); OVL.api.draw(); };
   $("ovedge").onchange = () => { OVL.edge = $("ovedge").checked; OVL.api.draw(); };
-  $("ovout").onchange = () => { OVL.outlines = $("ovout").checked; hooks.update(); OVL.api.draw(); };
+  $("ovout").onchange = () => { OVL.outlines = $("ovout").checked; key(); hooks.update(); OVL.api.draw(); };
   scontrols(bar);
   return $("ovsel").value;
 }
@@ -262,14 +272,14 @@ function odraw(g, t) {   // the segments of the tile's plane: the newest loaded 
   const mm = OVL.api.cross[t.n]; let c = t.okey && OVL.ocache.get(t.okey);
   if (!c || !c.seg) { c = null; for (const [k, v] of OVL.ocache) if (v.seg && k.startsWith(`${t.n}|${mm.toFixed(4)}|`)) c = v; }
   OVL.ostat.set(t.name, c ? c.source : ""); if (!c) return;
-  const s = c.seg, w2px = OVL.api.w2px; g.strokeStyle = c.source === "overview" ? "rgba(255, 210, 63, 0.75)" : "rgba(255, 210, 63, 0.95)";
+  const s = c.seg, w2px = OVL.api.w2px; g.globalAlpha = c.source === "overview" ? 0.75 : 0.95; g.strokeStyle = OUTLINE_COL;
   g.lineWidth = 1.25; g.setLineDash(c.source === "overview" ? [4, 3] : []); g.beginPath();
   const a = [0, 0, 0], b = [0, 0, 0];
   for (let i = 0; i < s.length; i += 6) {
     a[0] = s[i]; a[1] = s[i + 1]; a[2] = s[i + 2]; b[0] = s[i + 3]; b[1] = s[i + 4]; b[2] = s[i + 5];
     const p = w2px(t, a), q = w2px(t, b); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]);
   }
-  g.stroke(); g.setLineDash([]);
+  g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
 }
 
 // ------------------------------------------------------------------ Σ by step (viewer.sigma_steps)
@@ -285,7 +295,7 @@ async function slist() {
   el.max = S.steps.length - 1;
   if (S.step === null || S.follow || !S.steps.includes(S.step)) S.step = S.steps[S.steps.length - 1];
   el.value = S.steps.indexOf(S.step); $("sgtxt").textContent = `step ${S.step} of ${S.steps[S.steps.length - 1]}`;
-  hooks.update(); OVL.api.draw();
+  key(); hooks.update(); OVL.api.draw();
 }
 function scontrols(bar) {
   const box = document.createElement("span"); box.id = "sgbox"; box.style.display = "none";
@@ -294,7 +304,7 @@ function scontrols(bar) {
     <label title="stay on the newest step as the run writes them"><input type="checkbox" id="sgfollow" checked> latest</label>`;
   bar.appendChild(box);
   const $ = OVL.api.$, S = OVL.sigma;
-  $("sgon").onchange = () => { S.on = $("sgon").checked; hooks.update(); OVL.api.draw(); };
+  $("sgon").onchange = () => { S.on = $("sgon").checked; key(); hooks.update(); OVL.api.draw(); };
   $("sgfollow").onchange = () => { S.follow = $("sgfollow").checked; if (S.follow) slist(); };
   $("sgstep").oninput = () => { S.step = S.steps[Number($("sgstep").value)]; S.follow = false; $("sgfollow").checked = false;
     $("sgtxt").textContent = `step ${S.step} of ${S.steps[S.steps.length - 1]}`; supdate(); OVL.api.draw(); };
@@ -321,13 +331,13 @@ function sdraw(g, t) {   // the step's cut of this plane: this view's, else the 
   const mm = OVL.api.cross[t.n]; let c = S.cache.get(`${S.step}|${okey(t).key}`);
   if (!c || !c.seg) { c = null; for (const [k, v] of S.cache) if (v.seg && k.startsWith(`${S.step}|${t.n}|${mm.toFixed(4)}|`)) c = v; }
   if (!c) return;
-  const s = c.seg, w2px = OVL.api.w2px; g.strokeStyle = "rgba(64, 224, 255, 0.95)"; g.lineWidth = 1.25; g.beginPath();
+  const s = c.seg, w2px = OVL.api.w2px; g.globalAlpha = 0.95; g.strokeStyle = SIGMA_COL; g.lineWidth = 1.25; g.beginPath();
   const a = [0, 0, 0], b = [0, 0, 0];
   for (let i = 0; i < s.length; i += 6) {
     a[0] = s[i]; a[1] = s[i + 1]; a[2] = s[i + 2]; b[0] = s[i + 3]; b[1] = s[i + 4]; b[2] = s[i + 5];
     const p = w2px(t, a), q = w2px(t, b); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]);
   }
-  g.stroke();
+  g.stroke(); g.globalAlpha = 1;
 }
 
 // ------------------------------------------------------------------ the hooks
@@ -360,6 +370,7 @@ const hooks = {
     return s;
   },
 };
+OVL.key = key;
 // for checks in the browser: the label of each shown layer at world point mm, at level 0 when loaded
 OVL.labelAt = mm => Object.fromEntries(OVL.show.map(l => { const a = l.at(mm); return [l.name, a && { value: a.v, name: l.name_of(a.v), level: a.L, voxel: a.voxel }]; }));
 (window.BVP = window.BVP || []).push(hooks);
