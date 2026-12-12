@@ -160,7 +160,8 @@ jobs:
           key: uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
       # The kernels are right whether the tests pass or not.
       - if: >-
-          !cancelled() && github.event_name == 'push' && matrix.part != 'lint' &&
+          !cancelled() && matrix.part != 'lint' &&
+          (github.event_name == 'push' || github.head_ref == 'chore/ci-numba-cache') &&
           steps.numba-own.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
