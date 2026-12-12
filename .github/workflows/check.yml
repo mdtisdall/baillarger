@@ -57,6 +57,10 @@ jobs:
     name: check (${{ matrix.part }})
     env:
       GROUPS: 4
+      # numba compiles for this CPU, not the runner's own (see the numba
+      # cache below). Every runner seen supports x86-64-v3 (AVX2, FMA).
+      NUMBA_CPU_NAME: x86-64-v3
+      NUMBA_CPU_FEATURES: ""
     steps:
       - uses: actions/checkout@v7
         with:
@@ -87,6 +91,60 @@ jobs:
       - name: scripts/check (lint, format, types)
         if: matrix.part == 'lint'
         run: nix develop --command scripts/check --lint-only
+      # numba's compiled kernels (cache=True), in the GitHub Actions cache, so
+      # that each worker does not compile them again on each run. numba
+      # checks only the hash of a kernel's own file, not of the jitted
+      # functions that it calls from other modules. So the key is one hash
+      # of every tracked .py file that names numba or njit, and a run
+      # restores only an exact match: after a change to any of these files,
+      # the run compiles everything, as without the cache. numba keeps a
+      # kernel for one CPU name and feature string, and the runners differ
+      # (AMD znver3, znver4, znver5; Intel graniterapids, emeraldrapids
+      # seen): compiled for each runner's own CPU, a kernel from another
+      # runner was compiled again. So numba compiles for x86-64-v3 with no
+      # extra features (NUMBA_CPU_NAME, NUMBA_CPU_FEATURES above), the same
+      # on every runner, and the key names that target. Each test group of a
+      # run on main saves its own kernels, under its own key; each test job
+      # restores its own group's, then the others (one step for each group:
+      # keep the steps equal to GROUPS). Only main saves.
+      - id: numba-key
+        if: matrix.part != 'lint'
+        run: |
+          echo "NUMBA_CACHE_DIR=$RUNNER_TEMP/numba-cache" >> "$GITHUB_ENV"
+          h=$(git ls-files -z -- '*.py' | xargs -0 -r grep -l -E '\b(numba|njit)\b' |
+            sort | while read -r f; do echo "$f"; cat "$f"; done | sha256sum | cut -c1-16)
+          echo "key=numba-${{ runner.os }}-$NUMBA_CPU_NAME-${{ hashFiles('uv.lock') }}-$h" >> "$GITHUB_OUTPUT"
+      - id: numba-own
+        if: matrix.part != 'lint'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.NUMBA_CACHE_DIR }}
+          key: ${{ steps.numba-key.outputs.key }}-g${{ matrix.part }}
+      - if: matrix.part != 'lint' && matrix.part != '1'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.NUMBA_CACHE_DIR }}
+          key: ${{ steps.numba-key.outputs.key }}-g1
+      - if: matrix.part != 'lint' && matrix.part != '2'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.NUMBA_CACHE_DIR }}
+          key: ${{ steps.numba-key.outputs.key }}-g2
+      - if: matrix.part != 'lint' && matrix.part != '3'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.NUMBA_CACHE_DIR }}
+          key: ${{ steps.numba-key.outputs.key }}-g3
+      - if: matrix.part != 'lint' && matrix.part != '4'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.NUMBA_CACHE_DIR }}
+          key: ${{ steps.numba-key.outputs.key }}-g4
+      - if: matrix.part != 'lint'
+        run: |
+          echo "numba cache: $(find "$NUMBA_CACHE_DIR" -name '*.nbi' 2>/dev/null | wc -l) kernels restored"
+          lscpu | grep 'Model name'
+          touch "$RUNNER_TEMP/numba-mark"
       # memguard reports the peak memory of the group (the runner has 16 GB).
       # pytest-xdist starts one worker for each of the runner's 4 vCPUs, so
       # each worker uses one thread: without this, the numba parallel=True
@@ -112,6 +170,19 @@ jobs:
         with:
           path: ${{ env.UV_CACHE_DIR }}
           key: uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+      # Kernels compiled during the tests: those that the cache did not have.
+      - if: '!cancelled() && matrix.part != ''lint'''
+        run: |
+          echo "numba cache: $(find "$NUMBA_CACHE_DIR" -name '*.nbi' -newer "$RUNNER_TEMP/numba-mark" | wc -l) kernels compiled by the tests"
+      # The kernels are right whether the tests pass or not.
+      - if: >-
+          !cancelled() && matrix.part != 'lint' &&
+          github.event_name == 'push' &&
+          steps.numba-own.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.NUMBA_CACHE_DIR }}
+          key: ${{ steps.numba-key.outputs.key }}-g${{ matrix.part }}
 
   report-main:
     needs: check
