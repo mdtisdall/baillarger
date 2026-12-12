@@ -93,17 +93,22 @@ jobs:
       # functions that it calls from other modules. So the key is one hash
       # of every tracked .py file that names numba or njit, and a run
       # restores only an exact match: after a change to any of these files,
-      # the run compiles everything, as without the cache. Each test group
-      # of a run on main saves its own kernels, under its own key; each test
-      # job restores its own group's, then the others (one step for each
-      # group: keep the steps equal to GROUPS). Only main saves.
+      # the run compiles everything, as without the cache. numba compiles
+      # for the runner's CPU and compiles again on another CPU, and the
+      # runners differ (AMD znver3 and znver4, Intel graniterapids seen), so
+      # the key also has a hash of the CPU's model and flags: each CPU type
+      # gets its own caches as runs on main land on it. Each test group of a
+      # run on main saves its own kernels, under its own key; each test job
+      # restores its own group's, then the others (one step for each group:
+      # keep the steps equal to GROUPS). Only main saves.
       - id: numba-key
         if: matrix.part != 'lint'
         run: |
           echo "NUMBA_CACHE_DIR=$RUNNER_TEMP/numba-cache" >> "$GITHUB_ENV"
           h=$(git ls-files -z -- '*.py' | xargs -0 -r grep -l -E '\b(numba|njit)\b' |
             sort | while read -r f; do echo "$f"; cat "$f"; done | sha256sum | cut -c1-16)
-          echo "key=numba-${{ runner.os }}-${{ hashFiles('uv.lock') }}-$h" >> "$GITHUB_OUTPUT"
+          cpu=$(grep -m2 -E '^(model name|flags)' /proc/cpuinfo | sha256sum | cut -c1-8)
+          echo "key=numba-${{ runner.os }}-$cpu-${{ hashFiles('uv.lock') }}-$h" >> "$GITHUB_OUTPUT"
       - id: numba-own
         if: matrix.part != 'lint'
         uses: actions/cache/restore@v6
