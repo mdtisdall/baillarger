@@ -380,10 +380,19 @@ const SIDE = [["L", "R"], ["P", "A"], ["I", "S"]];   // world axes x, y, z (RAS)
 const BV = { on: false, g: null, M: null, C: [0, 0, 0], s: 1, fit: 1, tiles: [], hover: null, drag: null, gesture: null,
              cache: new Map(), pending: new Set(), free: [], want: new Set(), inflight: 0, frame: 0 };
 // plug-ins of the brick pane (static/overlays.js, static/window.js, ...): objects in window.BVP with hooks init(api), update(), render(g, geoms, dpr),
-// draw2d(g2d, tile), text(tile) -> string, pointer(type, event, hit) -> true to take the event; api: window.BVAPI
+// draw2d(g2d, tile), lines(g2d, tile) (after every plug-in's draw2d: the lines on the slices stay over the filled squares),
+// text(tile) -> string, pointer(type, event, hit) -> true to take the event; api: window.BVAPI
 const BVP = window.BVP = window.BVP || [];
 const bvHook = (name, ...a) => { for (const p of BVP) if (p[name]) try { p[name](...a); } catch (e) { log(`${name}: ${e.message}`, true); } };
 const bvTook = (type, e, h) => BVP.some(p => p.pointer && p.pointer(type, e, h));
+// a line on the slices (the path that g holds): a dark edge under it first, so that it stays readable over any fill or echo
+const LINE_EDGE = "rgba(0, 0, 0, 0.8)";
+function lineStroke(g, colour, width, { alpha = 1, dash = [] } = {}) {
+  g.save(); g.setLineDash(dash); g.globalAlpha = alpha;
+  g.strokeStyle = LINE_EDGE; g.lineWidth = width + 2; g.stroke();
+  g.strokeStyle = colour; g.lineWidth = width; g.stroke();
+  g.restore();
+}
 function affInv(A) {   // the inverse of a 4x4 affine (rows)
   const [a, b, c] = A[0], [d, e, f] = A[1], [g, h, i] = A[2];
   const D = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
@@ -440,7 +449,7 @@ async function initBricks() {
   new ResizeObserver(() => {
     if (BV.fit > 0) { bvLayout(); bvUpdate(); } else if (BV.s > 0) { BV.fit = bvFitScale(); bvUpdate(); } else bvFit();
   }).observe(c.parentElement);
-  window.BVAPI = { BV, $, get, log, share, crossHere, program, affInv, affApply, VS: BVVS, px2w: bvPx2W, w2px: bvW2Px, draw: bvDraw,
+  window.BVAPI = { BV, $, get, log, share, crossHere, program, affInv, affApply, lineStroke, VS: BVVS, px2w: bvPx2W, w2px: bvW2Px, draw: bvDraw,
                    update: bvUpdate, get cross() { return CROSS; } };
   for (const p of BVP) if (p.init) try { await p.init(window.BVAPI); } catch (e) { log(`init: ${e.message}`); }
   log(`volume pane ready: ${BV.M.name}, level 0 ${BV.M.levels[0].shape.join(" × ")}, atlas ${BV.nslots} bricks (${(performance.now() - t0) / 1000 | 0} s)`);
@@ -603,6 +612,7 @@ function bvOverlay(o, dpr, W, H) {
     g.save(); g.beginPath(); g.rect(t.x, t.y, t.w, t.h); g.clip(); g.translate(t.x, t.y);
     const [px, py] = bvW2Px(t, CROSS);
     bvHook("draw2d", g, t);
+    bvHook("lines", g, t);
     bvSelMarker(g, t);
     g.strokeStyle = "rgba(255, 51, 204, 0.9)"; g.lineWidth = 1; g.beginPath();
     g.moveTo(0, py + 0.5); g.lineTo(t.w, py + 0.5); g.moveTo(px + 0.5, 0); g.lineTo(px + 0.5, t.h); g.stroke();

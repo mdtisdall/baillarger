@@ -25,7 +25,8 @@
 //
 // Grow (key g, a sub-mode of paint; docs/plans/label-editing.md, Part 6): the strokes are seeds. Submit (x) sends them to
 // /review/grow (a job, polled). The server grows them from echoes 2 and 3 and smooths the WM near the change, and answers
-// with a proposal, drawn like the pending edits with a yellow outline; the surface preview takes the proposal as its strokes.
+// with a proposal, drawn like the pending edits with a white outline (not yellow: the surface outline); the surface
+// preview takes the proposal as its strokes.
 // Accept (key a) sends the proposal to /review/paint with its grow job (for the grow log): one write, one undo. Escape discards the proposal and the strokes; a
 // new stroke discards the proposal. The eraser is not in grow mode. Without echoes 2 and 3, grow is off (/review/queue).
 //
@@ -51,7 +52,8 @@
 // the blocks of the strokes (preview blocks). The 3D view shows them in place of the surface's blocks at the level "true
 // surface" (VIEWER.hide hides the surface there): working blocks blue, preview blocks green. The slices draw their cut
 // (/review/surface-preview/cut, viewer.outlines.plane_cut) in pink over the surface's yellow outline (not green: the
-// fixes image fills manual edits green), and the volume pane's key names the line while the preview is on. The preview is
+// fixes image fills manual edits green), and the volume pane's key names the line while the preview is on. Both lines are
+// drawn in the lines hook, after every plug-in's squares, with a dark edge (BVAPI.lineStroke). The preview is
 // approximate; regenerate is exact. Key v (or the button) shows the 3D view in place of this pane, and back.
 //
 // Timing: opening a site starts its reviewer time; submit sends the seconds from opening to submitting. A scribble's time
@@ -64,7 +66,7 @@ const CHOICES = [   // [name, key, label]
 ];
 const SITE_PX = 10;   // px per voxel (at least) when a site opens
 const COL = { answer: "rgba(64, 224, 255, 0.85)", correction: "rgba(255, 140, 0, 0.85)", site: "rgba(255, 255, 255, 0.9)",
-  pending: "rgba(255, 0, 255, 0.95)", proposal: "rgba(255, 210, 63, 0.95)" };
+  pending: "rgba(255, 0, 255, 0.95)", proposal: "rgba(255, 255, 255, 0.95)" };   // proposal: not the surface outline's yellow
 const STROKE_RGB = { wm: [245, 245, 245], cortex: [255, 70, 90], outside: [70, 140, 255], input: [255, 0, 255] };
 const PREVIEW_POLL_MS = 400;
 const SURF_COL = { cut: "rgba(255, 120, 190, 0.95)", working: [0.45, 0.7, 1.0], preview: [0.3, 1.0, 0.5] };
@@ -563,12 +565,12 @@ function surfaceCut(g, t) {
     return;
   }
   if (!c.seg || !c.seg.length) return;
-  const s = c.seg, a = [0, 0, 0], b = [0, 0, 0]; g.strokeStyle = SURF_COL.cut; g.lineWidth = 1.5; g.beginPath();
+  const s = c.seg, a = [0, 0, 0], b = [0, 0, 0]; g.beginPath();
   for (let i = 0; i < s.length; i += 6) {
     a[0] = s[i]; a[1] = s[i + 1]; a[2] = s[i + 2]; b[0] = s[i + 3]; b[1] = s[i + 4]; b[2] = s[i + 5];
     const p = R.api.w2px(t, a), q = R.api.w2px(t, b); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]);
   }
-  g.stroke();
+  R.api.lineStroke(g, SURF_COL.cut, 1.5);
 }
 
 // ------------------------------------------------------------------ drawing on #bvo
@@ -609,7 +611,6 @@ function draw2d(g, t) {
     const rgb = STROKE_RGB[s.key] || [255, 210, 63], vs = [...s.voxels.values()].filter(v => v[n] === k);
     squares(g, t, vs, `rgba(${rgb.join(",")}, 0.6)`);
   }
-  surfaceCut(g, t);
   if (R.cur) {   // the site: a ring round its centre
     const [x, y] = R.api.w2px(t, R.cur.mm); g.strokeStyle = COL.site; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 9, 0, 2 * Math.PI); g.stroke();
   }
@@ -688,6 +689,7 @@ const hooks = {
       (q.editing ? "" : " · editing is off: switch it on to write"));
   },
   draw2d, text, pointer,
+  lines(g, t) { if (R.on && R.A) surfaceCut(g, t); },   // over every plug-in's squares (index.html)
 };
 // for the check of MAX_DRAWN: the time of one draw of n squares, all in tile 0's view (ms; the mean of 10 draws)
 R.bench = (n = MAX_DRAWN) => {
