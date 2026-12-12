@@ -26,6 +26,11 @@ from baillarger import white_dseg, white_surf
 from baillarger.blocks import ArraySource
 from baillarger.column_volume import ColumnVolumeSampler
 
+# One xdist worker for the whole module: its module-scoped fixtures cost more
+# to build than its tests take, so a worker that gets one of its tests would
+# build them again (scripts/check: --dist loadgroup).
+pytestmark = pytest.mark.xdist_group("test_flattening_superblock")
+
 #: the grid of the phantom, and the top face of its WM (voxel k)
 N_IJ, N_K = 32, 30
 K_TOP = 11.5

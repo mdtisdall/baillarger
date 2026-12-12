@@ -7,7 +7,10 @@
 # With --changed-since, the lint, format, and type checks still run on the
 # whole project, and only the tests that the change can affect run
 # (scripts/affected-tests). Pull requests use it; main runs all the tests
-# after each merge. The tests run in parallel (pytest-xdist, -n auto).
+# after each merge. The tests run in parallel (pytest-xdist, -n auto). With
+# --dist loadgroup, the tests of a module marked xdist_group all go to one
+# worker, so that its module-scoped fixtures are built once; the other tests
+# go to any free worker.
 #
 # CI splits the work across runners:
 #
@@ -15,8 +18,12 @@
 #   scripts/check --group 2/4 [--changed-since <ref>]
 #                                             # tests only: group 2 of 4
 #
-# pytest-split forms the groups from the times in .test_durations. To
-# refresh the file: uv run pytest -n auto --store-durations
+# pytest-split forms the groups from the times in .test_durations. xdist adds
+# the group name to the test ids of a marked module, so store the times with
+# the same --dist, with one thread for each worker as in CI:
+#   NUMBA_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+#     MKL_NUM_THREADS=1 uv run pytest -n auto --dist loadgroup \
+#     --store-durations --clean-durations
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -57,7 +64,7 @@ if ((lint)); then
   uv run mypy src tests
 fi
 ((tests)) || exit 0
-pytest=(uv run pytest -q -n auto ${split[@]+"${split[@]}"})
+pytest=(uv run pytest -q -n auto --dist loadgroup ${split[@]+"${split[@]}"})
 if [ -n "$base" ]; then
   python3 scripts/affected-tests --base "$base" --run -- "${pytest[@]}"
 else

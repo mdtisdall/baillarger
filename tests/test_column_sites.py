@@ -18,6 +18,11 @@ from baillarger import column_sites as C
 from baillarger import label_edits as LE
 from baillarger import wm_edits as E
 
+# One xdist worker for the whole module: its module-scoped fixtures cost more
+# to build than its tests take, so a worker that gets one of its tests would
+# build them again (scripts/check: --dist loadgroup).
+pytestmark = pytest.mark.xdist_group("test_column_sites")
+
 NAMES = np.array(["a", "non_wm_behind_root", "c"])
 
 

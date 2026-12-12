@@ -97,5 +97,10 @@ source-roots = ["src", "prototypes/scripts"]
 
 [tool.affected-tests.map]
 # The viewer's page and its scripts: no Python test runs them. The white-mode
-# server test asks for each file of the static directory.
-"src/baillarger/viewer/static/*" = "tests/test_viewer_columns.py"
+# server test asks for each file of the static directory, and the NiiVue test
+# reads each one. Only these two: the other tests of the file need the columns
+# fixture, which is slow to build and does not read the static files.
+"src/baillarger/viewer/static/*" = [
+  "tests/test_viewer_columns.py::test_the_white_mode_serves_every_route",
+  "tests/test_viewer_columns.py::test_the_page_has_no_reference_to_niivue",
+]

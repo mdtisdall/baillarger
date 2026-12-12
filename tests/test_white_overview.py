@@ -17,6 +17,11 @@ from baillarger import bids, white_dseg, white_overview, white_surf
 from baillarger import decimate as D
 from baillarger.mesh import topology
 
+# One xdist worker for the whole module: its module-scoped fixtures cost more
+# to build than its tests take, so a worker that gets one of its tests would
+# build them again (scripts/check: --dist loadgroup).
+pytestmark = pytest.mark.xdist_group("test_white_overview")
+
 AFF = np.array([[0.2, 0, 0, -3.0], [0, 0.16, 0, 2.0], [0, 0, 0.2, 5.0], [0, 0, 0, 1.0]])
 EPS = 0.05
 
