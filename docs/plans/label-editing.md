@@ -328,7 +328,12 @@ smooth the WM" (26 thin voxels, Dice 0.87 against the user's own change).
    of the area within ZONE = 4 voxels of a voxel that the growth changed. A voxel that leaves the
    WM takes its most probable non-WM class from the growth. A voxel that joins the WM
    takes the WM label.
-7. **The proposal.** The voxels of the box whose new label is not their current label.
+7. **The paint labels.** A voxel whose new label is not in the paint menu (outside, WM,
+   cortex) keeps its current label. The fixed seeds are classes of the growth, so a
+   label next to the area that the user cannot paint (a thalamus, say) can win voxels
+   of the area. It is a barrier to the growth, never a proposed label: a proposal with
+   such a label could be neither previewed nor accepted, since both are paints.
+8. **The proposal.** The voxels of the box whose new label is not their current label.
 
 BAND, β, σ and ZONE are first values from site 1. The response gives them. A scan of a
 value is a finding to report, not a setting to tune.
@@ -353,6 +358,10 @@ Tests (on a synthetic image, not the site):
 - An area above the limit is refused, and nothing is written.
 - An accepted proposal gives the same diff as `/review/paint` with the same voxels, and
   one undo restores the diff before it.
+- A tissue next to the area with a label not in the paint menu, and an intensity of its
+  own: without the paint labels the growth gives it voxels of the area; with them the
+  proposal has only paint labels, those voxels keep their labels, the rest of the
+  proposal is the same, and the proposal is accepted as one paint.
 
 ## Part 7: the standard edits file
 

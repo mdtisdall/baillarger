@@ -1300,6 +1300,7 @@ class Review:
             h.update(np.ascontiguousarray(a).tobytes())
         key = h.hexdigest()[:24]
         wm = WM_LABEL[self.hemi]
+        paint = [m["value"] for m in menu(self.hemi) if m["value"] != ERASER]
 
         def work(log: Any) -> dict[str, Any]:
             t0 = time.perf_counter()
@@ -1316,6 +1317,7 @@ class Review:
                     echoes,
                     shape=self.shape,
                     wm=wm,
+                    paint=paint,
                 )
             except Exception as e:
                 if self.grow_log is not None:

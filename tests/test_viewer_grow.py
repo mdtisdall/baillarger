@@ -216,3 +216,32 @@ def test_a_paint_back_to_the_dseg_s_own_edit_is_written(files: dict[str, Path]) 
     rv = paint_only(files)
     out = rv.post("/review/paint", dict(strokes=paint_strokes((0, [v]))))
     assert out == dict(voxels=1, undo_depth=1) and diff(files) == {v: 0}
+
+
+def test_a_proposal_gives_only_paint_labels_and_can_be_accepted(
+    files: dict[str, Path], tmp_path: Path
+) -> None:
+    """A tissue next to the strokes with a label that the user cannot paint
+    (49, as a thalamus; its own intensity) is a barrier to the growth, and
+    its label is never proposed: the proposal is accepted as one paint."""
+    lab = np.asarray(nib.nifti1.load(files["dseg"]).dataobj).copy()
+    lab[18:, 3:15, 3:13] = 49  # outside the area (x 10 to 17)
+    nib.save(nib.nifti1.Nifti1Image(lab, A), files["dseg"])
+    echoes = write_echoes(tmp_path)
+    for p in echoes:  # x >= 15 looks like the 49 tissue
+        e = np.asarray(nib.nifti1.load(p).dataobj).copy()
+        e[15:, 3:15, 3:13] = 4000.0
+        nib.save(nib.nifti1.Nifti1Image(e, A), p)
+    rv = grow_review(files, echoes)
+    out = wait(rv, rv.post("/review/grow", dict(strokes=strokes())))
+    assert out["status"] == "done", out
+    menu = {m["value"] for m in VR.menu("R")} - {VR.ERASER}
+    assert out["labels"] and set(out["labels"]) <= menu
+    by: dict[int, list[Any]] = {}
+    for v, b in zip(out["voxels"], out["labels"], strict=True):
+        by.setdefault(b, []).append(v)
+    r = rv.post(
+        "/review/paint",
+        dict(strokes=[dict(label=b, voxels=vs) for b, vs in by.items()]),
+    )
+    assert r["voxels"] == len(out["voxels"])

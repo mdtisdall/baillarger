@@ -43,9 +43,12 @@ def _cortex_strokes(step: int = 4) -> list[tuple[int, np.ndarray]]:
 
 
 def _run(
-    lab: np.ndarray, strokes: list[tuple[int, np.ndarray]], **kw: Any
+    lab: np.ndarray,
+    strokes: list[tuple[int, np.ndarray]],
+    image: tuple[np.ndarray, np.ndarray] | None = None,
+    **kw: Any,
 ) -> LG.Proposal:
-    e2, e3 = _image()
+    e2, e3 = _image() if image is None else image
 
     def crop(a: np.ndarray, box: LG.Box) -> np.ndarray:
         (a0, b0, c0), (a1, b1, c1) = box
@@ -140,3 +143,41 @@ def test_off_grid_and_empty_are_refused() -> None:
         _run(_labels_with_bump(), [(CX, np.array([[40, 0, 0]]))])
     with pytest.raises(ValueError, match="at least one"):
         _run(_labels_with_bump(), [(CX, np.zeros((0, 3), np.int64))])
+
+
+NB = 49  # a label next to the area that the user cannot paint (as a thalamus)
+
+
+def _neighbour() -> tuple[np.ndarray, tuple[np.ndarray, np.ndarray]]:
+    """The bump's labels and echoes, with a tissue of its own (label NB,
+    darker than cortex) at x >= 26 past the bump. Its label starts at
+    x >= 29, outside the area, so the growth must decide the voxels at
+    x 26 to 28."""
+    lab = _labels_with_bump()
+    lab[29:, 12:28, 12:28] = NB
+    e2, e3 = _image()
+    e2[26:, 12:28, 12:28] *= 0.4
+    e3[26:, 12:28, 12:28] *= 0.4
+    return lab, (e2, e3)
+
+
+def test_a_neighbour_label_can_win_area_voxels_without_paint() -> None:
+    # the case that paint is for: with no paint labels, the growth gives some
+    # voxels of the area the neighbour's label
+    lab, image = _neighbour()
+    p = _run(lab, _cortex_strokes(4), image)
+    assert (p.label == NB).any()
+
+
+def test_the_proposal_gives_only_paint_labels() -> None:
+    lab, image = _neighbour()
+    free = _run(lab, _cortex_strokes(4), image)
+    p = _run(lab, _cortex_strokes(4), image, paint=[0, WM, CX])
+    assert set(p.label.tolist()) <= {0, WM, CX}
+    # the voxels that the neighbour won keep their current label
+    won = free.index[free.label == NB]
+    assert not np.isin(p.index, won).any()
+    # and the rest of the proposal is the same
+    keep = free.label != NB
+    assert np.array_equal(p.index, free.index[keep])
+    assert np.array_equal(p.label, free.label[keep])
