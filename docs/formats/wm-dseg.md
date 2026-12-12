@@ -62,7 +62,8 @@ stays.
 1. Cavities of the mask (background components, Kuhn adjacency, that do not
    reach the border of the mask's bounding box plus 2 voxels) are filled.
 2. Handles are removed (`baillarger.handles.remove_handles`): each is cut or
-   filled, whichever changes fewer voxels.
+   filled, a whole wall where the two fronts met, the smaller first. Each
+   move removes at least one handle.
 3. Cavity and handle fills get the WM label. Each cut voxel gets the label
    of the nearest voxel (Euclidean, mm) that is outside the corrected mask
    and not cut.
@@ -101,7 +102,7 @@ has an integer id, from 1, in this order:
 1. each piece of the edited voxels whose label differs from the input
    (26-adjacency), in the order of `scipy.ndimage.label`;
 2. each handle move, in the order that `remove_handles` makes them (kind
-   `handle_cut` for a cut or stranded voxels, `handle_fill` for a fill);
+   `handle_cut` for a cut, `handle_fill` for a fill);
 3. each cavity (a connected piece of the cavity fill, Kuhn adjacency), in
    the order of `scipy.ndimage.label`;
 4. each small piece, in the order of `scipy.ndimage.label`.
@@ -216,12 +217,12 @@ costs a `dseg` run.
 | `BettiAfter` | array of integers | yes | (b0, b1, b2) of the corrected mask |
 | `CavityVoxels` | integer | yes | Voxels set to `WMLabel` by the cavity fill |
 | `HandleFillVoxels` | integer | yes | Voxels set to `WMLabel` by handle fills |
-| `HandleCutVoxels` | integer | yes | Voxels cut from the mask (cuts and stranded voxels) |
+| `HandleCutVoxels` | integer | yes | Voxels cut from the mask |
 | `CutLabels` | object | yes | New label of the cut voxels (as a string): number of voxels |
 | `SmallPieces` | integer | yes | Pieces removed by step 4 (small pieces) |
 | `SmallPieceVoxels` | integer | yes | Voxels of those pieces: their value is 5 in the fixes image |
 | `ManualVoxels` | integer | yes | Edited voxels whose label differs from the input (0 without `--edits`) |
-| `Moves` | array of objects | yes | Per `manual_edit` fix, then per handle move, then per small piece: `Kind` (`manual`, `cut`, `fill`, `stranded` or `small_piece`), `Voxels` (count) and `Centre` (0-based voxel of the grid) |
+| `Moves` | array of objects | yes | Per `manual_edit` fix, then per handle move, then per small piece: `Kind` (`manual`, `cut`, `fill` or `small_piece`), `Voxels` (count) and `Centre` (0-based voxel of the grid) |
 
 ## Sidecar keys: wm-dseg-fixes/1
 

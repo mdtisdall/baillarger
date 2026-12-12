@@ -393,8 +393,8 @@ The coupling that is real, decided once:
   - Joining a speck to the main piece across its diagonal would also change one voxel, but it grows WM into outside or cortex at a cut face, where there is no data for it.
 - **Handle removal** (`handles.remove_handles`; #38, #48, #67):
   - Topology uses Kuhn adjacency, so it equals the mesh's (§2).
-  - Object and background fronts grow by simple points. Each handle's wall is cut or filled, whichever changes fewer voxels; ties go to the cut, then to the lowest voxel index.
-  - Walls that block each other are claimed as sets (Mayer–Vietoris), or voxels are stranded.
+  - Object and background fronts grow by simple points. Each wall where they meet carries an exact count of handles, h = chi(N) − chi(N + W), from a box round it. A wall with h = 0 joins its own front whole; otherwise the wall with the fewest verified voxels, then the smallest, changes phase whole (a cut or a fill) and removes its h handles; ties go to the cut, then to the lowest voxel index.
+  - Before, the other front claimed a wall voxel by voxel and could stop short where no single voxel was simple: on the first hemisphere 12 cuts changed voxels and left their handle, and a later fill removed it (among them the fills of 3,548 and 3,187 voxels across the ventricle). Whole walls removed that: 6,489 voxels changed instead of 14,260, fills of label 43 398 voxels instead of 8,150.
   - Fills of one piece can touch another piece, so check the union's Betti numbers and refuse to write unless b1 = b2 = 0.
   - On the hemisphere, before the excisions were relabelled: Betti (1, 111, 182) → (1, 0, 0) in 3.4 min at about 22 GB. Most moves are 1–2 voxels.
   - The meeting wall need not be the smallest cut: one cut of 2,047 voxels ran along a thin strand.
