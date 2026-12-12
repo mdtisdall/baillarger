@@ -29,14 +29,19 @@ The steps:
    within zone voxels of a voxel that the growth changed. A voxel that
    leaves the WM takes its most probable non-WM class from the growth; a
    voxel that joins the WM takes the WM label.
-6. The proposal: the voxels of the box whose new label is not their current
+6. The paint labels: with paint given (the labels that the user may paint),
+   a voxel whose new label is not one of them keeps its current label. The
+   fixed seeds of step 3 are classes of the growth, so a label next to the
+   area that the user cannot paint (a thalamus, say) can win voxels of the
+   area. It acts as a barrier to the growth, and is never proposed.
+7. The proposal: the voxels of the box whose new label is not their current
    label.
 
 The settings are first values from one site (the plan, Part 6). A scan of a
 value is a finding, not a setting to tune.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -152,13 +157,15 @@ def grow(
     *,
     shape: Sequence[int],
     wm: int,
+    paint: Collection[int] | None = None,
     settings: Settings = DEFAULT,
     box_limit: int = 2_000_000,
 ) -> Proposal:
     """The proposal of the strokes (module docstring). strokes: (label,
     voxels (N, 3)) in stroke order; current(box): the current labels of the
     box (the dseg's labels with the diff's entries); echoes(box): echoes 2
-    and 3 of the box; shape: the grid; wm: the WM label. Raises ValueError
+    and 3 of the box; shape: the grid; wm: the WM label; paint: the labels
+    that the proposal may give (step 6; None: any). Raises ValueError
     for no stroke voxel, a voxel off the grid, or an area above box_limit
     voxels (nothing is proposed)."""
     from skimage.segmentation import random_walker
@@ -243,6 +250,10 @@ def grow(
             ok = other != wm
             new[leave & ok] = other[leave & ok]
         new[join] = wm
+
+    if paint is not None:  # step 6
+        allowed = np.fromiter((int(x) for x in paint), np.int64)
+        new = np.where(np.isin(new, allowed), new, cur)
 
     diff = np.nonzero(new != cur)
     gidx = np.ravel_multi_index(tuple(np.asarray(diff) + lo[:, None]), tuple(grid))
