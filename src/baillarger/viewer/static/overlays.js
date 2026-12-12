@@ -272,14 +272,13 @@ function odraw(g, t) {   // the segments of the tile's plane: the newest loaded 
   const mm = OVL.api.cross[t.n]; let c = t.okey && OVL.ocache.get(t.okey);
   if (!c || !c.seg) { c = null; for (const [k, v] of OVL.ocache) if (v.seg && k.startsWith(`${t.n}|${mm.toFixed(4)}|`)) c = v; }
   OVL.ostat.set(t.name, c ? c.source : ""); if (!c) return;
-  const s = c.seg, w2px = OVL.api.w2px; g.globalAlpha = c.source === "overview" ? 0.75 : 0.95; g.strokeStyle = OUTLINE_COL;
-  g.lineWidth = 1.25; g.setLineDash(c.source === "overview" ? [4, 3] : []); g.beginPath();
+  const s = c.seg, w2px = OVL.api.w2px; g.beginPath();
   const a = [0, 0, 0], b = [0, 0, 0];
   for (let i = 0; i < s.length; i += 6) {
     a[0] = s[i]; a[1] = s[i + 1]; a[2] = s[i + 2]; b[0] = s[i + 3]; b[1] = s[i + 4]; b[2] = s[i + 5];
     const p = w2px(t, a), q = w2px(t, b); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]);
   }
-  g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
+  OVL.api.lineStroke(g, OUTLINE_COL, 1.25, c.source === "overview" ? { alpha: 0.75, dash: [4, 3] } : { alpha: 0.95 });
 }
 
 // ------------------------------------------------------------------ Σ by step (viewer.sigma_steps)
@@ -331,13 +330,13 @@ function sdraw(g, t) {   // the step's cut of this plane: this view's, else the 
   const mm = OVL.api.cross[t.n]; let c = S.cache.get(`${S.step}|${okey(t).key}`);
   if (!c || !c.seg) { c = null; for (const [k, v] of S.cache) if (v.seg && k.startsWith(`${S.step}|${t.n}|${mm.toFixed(4)}|`)) c = v; }
   if (!c) return;
-  const s = c.seg, w2px = OVL.api.w2px; g.globalAlpha = 0.95; g.strokeStyle = SIGMA_COL; g.lineWidth = 1.25; g.beginPath();
+  const s = c.seg, w2px = OVL.api.w2px; g.beginPath();
   const a = [0, 0, 0], b = [0, 0, 0];
   for (let i = 0; i < s.length; i += 6) {
     a[0] = s[i]; a[1] = s[i + 1]; a[2] = s[i + 2]; b[0] = s[i + 3]; b[1] = s[i + 4]; b[2] = s[i + 5];
     const p = w2px(t, a), q = w2px(t, b); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]);
   }
-  g.stroke(); g.globalAlpha = 1;
+  OVL.api.lineStroke(g, SIGMA_COL, 1.25, { alpha: 0.95 });
 }
 
 // ------------------------------------------------------------------ the hooks
@@ -361,7 +360,7 @@ const hooks = {
     for (const l of OVL.show) l.render(geoms, OVL.alpha, OVL.edge, dpr);
     g.disable(g.BLEND);
   },
-  draw2d(g, t) { if (OVL.outlines) odraw(g, t); sdraw(g, t); },
+  lines(g, t) { if (OVL.outlines) odraw(g, t); sdraw(g, t); },   // over every plug-in's squares (index.html)
   text(t) {   // the tile's text line: what is under the cursor, and the outline's source
     let s = "";
     if (OVL.cursor && OVL.cursor.t === t)
