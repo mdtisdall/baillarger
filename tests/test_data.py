@@ -11,6 +11,11 @@ import pytest
 
 from baillarger import data
 
+# One xdist worker for the whole module: its module-scoped fixtures cost more
+# to build than its tests take, so a worker that gets one of its tests would
+# build them again (scripts/check: --dist loadgroup).
+pytestmark = pytest.mark.xdist_group("test_data")
+
 GRID = (700, 384, 1148)
 
 # a small grid with an oblique, anisotropic affine

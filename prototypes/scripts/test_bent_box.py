@@ -28,6 +28,11 @@ from baillarger.data import echo_path  # noqa: E402
 from baillarger.viewer import columns as VC  # noqa: E402
 from baillarger.white_surf import WhiteSurface  # noqa: E402
 
+# One xdist worker for the whole module: its module-scoped fixtures cost more
+# to build than its tests take, so a worker that gets one of its tests would
+# build them again (scripts/check: --dist loadgroup).
+pytestmark = pytest.mark.xdist_group("test_bent_box")
+
 AFF = np.array([[0.2, 0, 0, -3.0], [0, 0.16, 0, 2.0], [0, 0, 0.2, 5.0], [0, 0, 0, 1.0]])
 CELLS = 8
 RADIUS = 1.0

@@ -25,6 +25,11 @@ from baillarger.viewer import overlay as VOL
 from baillarger.viewer import server as VS
 from baillarger.viewer.white_view import WhiteView
 
+# One xdist worker for the whole module: its module-scoped fixtures cost more
+# to build than its tests take, so a worker that gets one of its tests would
+# build them again (scripts/check: --dist loadgroup).
+pytestmark = pytest.mark.xdist_group("test_viewer_overlay")
+
 AFF = np.array([[0.2, 0, 0, -3.0], [0, 0.16, 0, 2.0], [0, 0, 0.2, 5.0], [0, 0, 0, 1.0]])
 
 

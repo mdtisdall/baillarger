@@ -32,6 +32,11 @@ from baillarger.viewer.tck import read_tck
 from baillarger.viewer.white_view import WhiteView
 from baillarger.white_surf import WhiteSurface
 
+# One xdist worker for the whole module: its module-scoped fixtures cost more
+# to build than its tests take, so a worker that gets one of its tests would
+# build them again (scripts/check: --dist loadgroup).
+pytestmark = pytest.mark.xdist_group("test_viewer_columns")
+
 AFF = np.array([[0.2, 0, 0, -3.0], [0, 0.16, 0, 2.0], [0, 0, 0.2, 5.0], [0, 0, 0, 1.0]])
 CELLS = 8
 

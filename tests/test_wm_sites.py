@@ -14,6 +14,11 @@ from baillarger import wm_sites as WS
 from baillarger.mesh import edge_key
 from baillarger.mesh_checks import FOLD_COS
 
+# One xdist worker for the whole module: its module-scoped fixtures cost more
+# to build than its tests take, so a worker that gets one of its tests would
+# build them again (scripts/check: --dist loadgroup).
+pytestmark = pytest.mark.xdist_group("test_wm_sites")
+
 type Float = npt.NDArray[np.float64]
 type Int = npt.NDArray[np.int64]
 
