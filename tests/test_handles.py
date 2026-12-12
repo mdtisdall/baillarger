@@ -206,7 +206,7 @@ def test_random_blobs_become_handle_free_and_the_mesh_genus_zero() -> None:
         b0, b1, b2 = H.kuhn_betti(a)
         r = H.remove_handles(a)
         assert H.kuhn_betti(r.obj) == (b0, 0, b2), seed
-        assert np.array_equal(replay(a, r.moves)[-1], r.obj), seed
+        assert np.array_equal(result(a, r.moves), r.obj), seed
         t = mesh_topology(r.obj)
         assert t["genus"] == 0 and t["nonmanifold_edges"] == 0
         # any box crop of a handle-free solid gives planar pieces
@@ -224,15 +224,20 @@ def filled_cavities(a: Bool3) -> tuple[Bool3, Bool3]:
 
 
 def replay(a: Bool3, moves: list[H.Move]) -> list[Bool3]:
-    """The object after each move, made from a by the moves in order (cuts
-    make background, fills make object), with a's cavities filled; the last
-    with the cavities emptied again."""
-    x, cav = filled_cavities(a)
+    """The object with a's cavities filled, before the moves and after each
+    (cuts make background, fills make object, in order)."""
+    x = filled_cavities(a)[0]
     out = [x.copy()]
     for m in moves:
         x[tuple(m.voxels.T)] = m.kind == "fill"
         out.append(x.copy())
-    out[-1] &= ~cav
+    return out
+
+
+def result(a: Bool3, moves: list[H.Move]) -> Bool3:
+    """The output that the moves give: the last state of replay with a's
+    cavities emptied again."""
+    out: Bool3 = replay(a, moves)[-1] & ~filled_cavities(a)[1]
     return out
 
 
@@ -240,25 +245,83 @@ def test_each_move_removes_the_handles_it_carries() -> None:
     # finer blobs: walls of the two phases that touch and block each other.
     # A move that changes voxels but leaves the handle (a wall claimed voxel
     # by voxel by the other front, stopped short) cannot happen: each move
-    # lowers b1 by its handles, at least 1, and the moves sum to b1. Each
-    # component on its own (remove_handles treats them so)
+    # lowers b1 of the cavity-filled object by its handles, at least 1, the
+    # moves sum to b1, and the object then has no handle. Each component on
+    # its own (remove_handles treats them so)
     n_moves = 0
     for seed in range(40):
         lab, n = ndi.label(blobs(seed, 18, 1.0), H.kuhn_structure())
         for k in range(1, n + 1):
             a = lab == k
-            b1 = H.kuhn_betti(filled_cavities(a)[0])[1]
             r = H.remove_handles(a)
-            assert H.kuhn_betti(r.obj) == (1, 0, H.kuhn_betti(a)[2]), seed
             states = replay(a, r.moves)
-            assert np.array_equal(states[-1], r.obj), seed
-            assert sum(m.handles for m in r.moves) == b1, seed
-            for m, x0, x1 in zip(r.moves, states, states[1:], strict=False):
+            assert H.kuhn_betti(states[-1]) == (1, 0, 0), seed
+            assert np.array_equal(result(a, r.moves), r.obj), seed
+            assert sum(m.handles for m in r.moves) == H.kuhn_betti(states[0])[1]
+            for m, x0, x1 in zip(r.moves, states[:-1], states[1:], strict=True):
                 assert m.handles >= 1 and len(m.voxels), seed
                 d = H.kuhn_betti(x0)[1] - H.kuhn_betti(x1)[1]
                 assert d == m.handles, (seed, k, m.kind, len(m.voxels))
             n_moves += len(r.moves)
     assert n_moves > 300
+
+
+def holes_in_a_row() -> Bool3:
+    """A slab 3 voxels thick with three 3 x 3 holes in a row, 1 voxel apart:
+    each bar between two holes is a strand between two tunnels."""
+    a = np.zeros((22, 14, 7), bool)
+    a[2:-2, 2:-2, 2:5] = True
+    for i in (4, 8, 12):
+        a[i : i + 3, 5:8, :] = False
+    return a
+
+
+def test_a_strand_between_two_tunnels_is_cut_whole() -> None:
+    # the fault of the method before: the background front took a bar
+    # voxel by voxel and stopped short (two cuts of 2 voxels that removed no
+    # handle), and other moves removed the handles. Now each move removes one
+    a = holes_in_a_row()
+    assert H.kuhn_betti(a) == (1, 3, 0)
+    r = H.remove_handles(a)
+    states = replay(a, r.moves)
+    assert H.kuhn_betti(r.obj) == (1, 0, 0)
+    assert [m.handles for m in r.moves] == [1, 1, 1]
+    for x0, x1 in zip(states[:-1], states[1:], strict=True):
+        assert H.kuhn_betti(x0)[1] - H.kuhn_betti(x1)[1] == 1
+
+
+def test_a_voxel_can_change_twice() -> None:
+    # a later move can change a voxel back (Move); the moves in order still
+    # give the output, and a move can be undone whole by later ones
+    lab, n = ndi.label(blobs(72, 12, 0.9), H.kuhn_structure())
+    assert n == 1
+    a = lab == 1
+    r = H.remove_handles(a)
+    seen: dict[tuple[int, ...], int] = {}
+    for m in r.moves:
+        for v in map(tuple, m.voxels.tolist()):
+            seen[v] = seen.get(v, 0) + 1
+    assert max(seen.values()) == 2
+    assert np.array_equal(result(a, r.moves), r.obj)
+    net = r.obj != a
+    assert any(not net[tuple(m.voxels.T)].any() for m in r.moves)
+
+
+def test_a_cut_next_to_a_cavity_can_open_it() -> None:
+    # the caveat of the module docstring: the proof is for the object with
+    # its cavities filled; emptying them can turn a cavity into a tunnel.
+    # A square ring of a 5 x 5 bar with a void loop along its core: its
+    # cut joins the void to the outside
+    a = np.zeros((24, 24, 9), bool)
+    a[2:22, 2:22, 2:7] = True
+    a[7:17, 7:17, :] = False
+    a[4:20, 4:20, 4] = False
+    a[5:19, 5:19, 4] = True
+    a[7:17, 7:17, 4] = False
+    assert H.kuhn_betti(a) == (1, 2, 1)
+    r = H.remove_handles(a)
+    assert H.kuhn_betti(replay(a, r.moves)[-1]) == (1, 0, 0)
+    assert H.kuhn_betti(r.obj) == (1, 1, 0)
 
 
 def test_a_move_changes_its_whole_wall() -> None:

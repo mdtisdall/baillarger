@@ -28,7 +28,8 @@ voxel in its tetrahedra) decides: the voxel is simple exactly when the object
 neighbours form one connected piece of the link and the background
 neighbours form one connected piece. A table of the 2^14 cases gives the test.
 
-remove_handles makes b1 = 0 and keeps b0 and b2. It treats each object
+remove_handles makes b1 = 0 and keeps b0 and b2 for an object without
+cavities (the caveat below). It treats each object
 component on its own, with the other components as background (one
 background front could not separate two components without changing its own
 topology), and returns the union. For one component it grows two regions,
@@ -60,6 +61,14 @@ cavities emptied again. The union of the components keeps b1 = 0 unless a
 fill of one component touches another (not checked here;
 baillarger.white_dseg.wm_topo checks it).
 
+Caveat: cavities. The proof below is for the object with its cavities
+filled. Emptying them again at the end is not covered: a cut that holds a
+cavity voxel or runs next to a cavity can join the cavity to the outside,
+which turns it into a tunnel (b1 > 0, b2 lower). The method before had the
+same limit. baillarger.white_dseg.wm_topo fills the mask's cavities before it
+calls remove_handles and refuses a result with b1 or b2 above 0, so the
+pipeline does not meet this case.
+
 Why it is exact. Write K(S) for the full subcomplex on the voxels S, and the
 object phase P for the object front and the unclaimed object voxels (the
 object as it now is). Invariants: each front has the homology it started with
@@ -80,16 +89,20 @@ object as it now is). Invariants: each front has the homology it started with
   cavity of F. So h(W) = b1(F + W) - b1(F) = b1(F + W) >= 0, the handles
   that W adds to F, and it needs only a box round W.
 - The walls of one phase do not touch, so the same additivity over all of
-  them gives b1(P) = sum of h over the object walls, and for the background
-  phase likewise; b1 of the two phases is the same (Alexander duality).
+  them gives chi(P) = chi(F) - sum of h over the object walls. P is
+  connected and, as the complement of a connected background phase that
+  reaches the border, has no cavity; so b0 and b2 of P are those of F, and
+  b1(P) is the sum of h. The background phase likewise (its b2 is 1, that of
+  its front: the border round the object). b1 of the two phases is the same
+  (Alexander duality).
 - A wall with h = 0 joined whole keeps the front's homology. A wall that
   changes phase takes its h(W) handles out of the sum of its phase and leaves
   the other walls' h alone, so b1(P) falls by h(W) >= 1. Growth by simple
   points changes no phase and keeps both fronts' homology.
 - So the loop ends after at most b1 phase changes, each pass claims voxels or
   removes a handle, and when b1(P) = 0 every wall has h = 0 and joins its
-  front. Nothing is left unclaimed, and the result is the object front:
-  (1, 0, 0).
+  front. Nothing is left unclaimed, and the result, before the cavities are
+  emptied, is the object front: (1, 0, 0).
 
 A wall claimed voxel by voxel by the other front (the method before) can stop
 short where no single voxel is simple for it; the handle then stays, the
