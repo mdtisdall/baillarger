@@ -81,7 +81,9 @@ def _slab_faces(V: np.ndarray, F: np.ndarray, vox: np.ndarray, shape: np.ndarray
     return start, faces
 
 
-@nb.njit(cache=True, nogil=True)
+# no cache: it compiles in sigma_band._closest_on_triangle, which numba's
+# cache does not track (tests/test_numba_cache.py)
+@nb.njit(nogil=True)
 def _band_slabs(V: np.ndarray, F: np.ndarray, vox: np.ndarray, shape: np.ndarray, band: float,
                 i0: int, i1: int, start: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The band voxels of the slabs i0 <= i < i1, in the order of the grid:
