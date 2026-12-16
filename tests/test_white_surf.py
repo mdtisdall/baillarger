@@ -185,6 +185,74 @@ def test_the_mesh_command_refuses_a_handle(tmp_path: Path) -> None:
         s.check(dseg)
 
 
+def test_the_contact_is_the_surface_between_wm_and_cortex(
+    surface: tuple[Path, Path],
+) -> None:
+    dseg, surf = surface
+    s = white_surf.WhiteSurface.load(surf)
+    on = s.contact_faces
+    ball = s.v[s.f].mean(1)[:, 0] < 34
+    # the ball is all in cortex: a closed piece, with no border. The block touches
+    # the cortex nowhere
+    assert s.contact is not None and np.array_equal(on, ball)
+    assert np.isinf(s.contact[np.unique(s.f[on])]).all()
+    c = s.sidecar["Contact"]
+    assert c["CortexLabel"] == 42 and c["Faces"] == int(on.sum())
+    assert c["BorderLengthMM"] == 0
+    assert [(p["genus"], p["boundary_loops"]) for p in c["Pieces"]] == [(0, 0)]
+    b = white_surf.WhiteSurface.load(surf, (1, 1, 1))
+    assert b.contact is not None
+    assert np.array_equal(b.contact, s.contact[b.vertex_ids], equal_nan=True)
+
+
+def test_the_contact_of_an_uncorrected_mask(tmp_path: Path) -> None:
+    """A WM slab with a tunnel, cortex over its top only: the surface has the
+    tunnel's handle, and the contact is the top face with a hole."""
+    a = np.zeros((30, 30, 20), np.int16)
+    a[4:26, 4:26, 10:14] = 42
+    a[4:26, 4:26, 5:10] = 41
+    a[12:18, 12:18, :] = 0
+    src = tmp_path / "in" / "sub-T01_ses-S1_aseg.nii.gz"
+    src.parent.mkdir()
+    nib.save(nib.nifti1.Nifti1Image(a, AFF), src)
+    out = tmp_path / "deriv"
+    dseg = white_dseg.write_wm_topo(src, out, correct=False)["dseg"]
+    surf = white_surf.write_white_surface(dseg, out).paths["surf"]
+    s = white_surf.WhiteSurface.load(surf)
+    assert [p["genus"] for p in s.sidecar["Pieces"]] == [1]
+    (p,) = s.sidecar["Contact"]["Pieces"]
+    assert p["genus"] == 0 and p["boundary_loops"] == 2
+    # round the slab (22 voxels a side) and round the tunnel (6 a side), the
+    # border lies on the top face, within about a voxel of its edges
+    length = s.sidecar["Contact"]["BorderLengthMM"]
+    assert length == pytest.approx(2 * (22 + 6) * (0.2 + 0.16), rel=0.15)
+    assert s.contact is not None
+    top = s.v[~np.isnan(s.contact)]
+    assert np.all((top[:, 2] > 9) & (top[:, 2] < 10))
+    # the farthest place from the border is half the 8-voxel band away
+    assert 0.4 < np.nanmax(s.contact) < 1.2 and np.nanmin(s.contact) == 0
+
+
+def test_the_contact_distance_on_a_flat_grid() -> None:
+    n = 7
+    ij = np.stack(np.meshgrid(np.arange(n), np.arange(n), indexing="ij"), -1)
+    v = np.c_[ij.reshape(-1, 2), np.zeros(n * n)].astype(float) * 0.5
+    q = np.arange(n * n).reshape(n, n)
+    c = np.stack([q[:-1, :-1], q[1:, :-1], q[1:, 1:], q[:-1, 1:]], -1).reshape(-1, 4)
+    f = np.concatenate([c[:, [0, 1, 2]], c[:, [0, 2, 3]]])
+    k = white_surf.contact(v, f, np.ones(len(v), bool))
+    edge = np.minimum(ij, n - 1 - ij).min(-1).ravel() * 0.5
+    assert k.faces.all() and np.allclose(k.border_mm, edge)
+    assert k.border_length_mm == pytest.approx(4 * (n - 1) * 0.5)
+    # a triangle with one vertex off the cortex is not in the contact
+    at = np.ones(len(v), bool)
+    at[q[0]] = False
+    k = white_surf.contact(v, f, at)
+    assert np.isnan(k.border_mm[q[0]]).all() and (k.border_mm[q[1]] == 0).all()
+    none = white_surf.contact(v, f, np.zeros(len(v), bool))
+    assert not none.faces.any() and np.isnan(none.border_mm).all()
+
+
 def test_float32_matches_the_float64_reference() -> None:
     """The mesh steps in float32 (as on a GPU) against float64: the same
     faces and blocks; vertices and normals within a stated tolerance."""

@@ -431,6 +431,52 @@ def topology(faces: npt.NDArray[np.integer[Any]], nv: int) -> dict[str, Any]:
     )
 
 
+def split_pinches(f: npt.NDArray[np.integer[Any]], nv: int) -> tuple[Int, Int]:
+    """The mesh f (nv vertices, at most two faces an edge) with each fan of
+    faces round a vertex its own vertex, so that the mesh touches itself at no
+    vertex: the faces, and per new vertex the old one. The first nv vertices
+    keep their numbers. Only a vertex on the boundary can have more than one
+    fan in a part of a manifold mesh. topology counts a piece that touches itself
+    at a vertex as joined there, with half a handle for the touch, and two
+    pieces that touch as one. It counts the split mesh by its faces' shared
+    edges alone, with a whole number of handles."""
+    out: Int = np.array(f, np.int64, order="C")  # written through a flat view
+    src: Int = np.arange(nv, dtype=np.int64)
+    if not len(f):
+        return out, src
+    # edge q of the mesh: from corner q of f.ravel() to the next of its face
+    q = np.arange(f.size)
+    nxt = q - q % 3 + (q + 1) % 3
+    v = out.flatten()
+    lo, hi = np.minimum(v, v[nxt]), np.maximum(v, v[nxt])
+    order = np.argsort(lo * nv + hi, kind="stable")
+    key = (lo * nv + hi)[order]
+    new = np.r_[True, key[1:] != key[:-1]]
+    single = order[new & np.r_[new[1:], True]]
+    rim = np.zeros(nv, bool)
+    rim[lo[single]] = rim[hi[single]] = True
+    cor = np.flatnonzero(rim[v])  # the corners at boundary vertices
+    num = np.full(f.size, -1, np.int64)
+    num[cor] = np.arange(len(cor))
+    a, b = order[:-1][~new[1:]], order[1:][~new[1:]]  # the two sides of an edge
+    flip = v[a] != v[b]  # the two faces run along the edge in opposite directions
+    a = np.r_[a, nxt[a]]
+    b = np.r_[np.where(flip, nxt[b], b), np.where(flip, b, nxt[b])]
+    at = rim[v[a]]
+    ij = (num[a[at]], num[b[at]])
+    A = sparse.coo_matrix((np.ones(len(ij[0]), np.int8), ij), shape=(len(cor),) * 2)
+    _, fan = connected_components(A, directed=False)
+    _, first = np.unique(fan, return_index=True)
+    own = v[cor[first]]  # per fan, its vertex
+    by = np.argsort(own, kind="stable")
+    extra = by[1:][own[by][1:] == own[by][:-1]]  # all but a vertex's first fan
+    name = own.copy()
+    name[extra] = nv + np.arange(len(extra))
+    out.reshape(-1)[cor] = name[fan]
+    src = np.concatenate([src, own[extra]])
+    return out, src
+
+
 def write_vtk(
     path: str,
     aff: npt.ArrayLike,

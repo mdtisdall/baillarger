@@ -12,6 +12,7 @@ from baillarger.mesh import (
     marching_tetrahedra,
     marching_tetrahedra_blocks,
     pl_sample,
+    split_pinches,
     topology,
     write_vtk,
 )
@@ -388,3 +389,30 @@ def test_only_some_blocks_gives_their_faces_and_vertex_keys() -> None:
     pos = dict(zip(B.vertex_key.tolist(), map(tuple, V), strict=True))
     for key, p in zip(Bs.vertex_key.tolist(), Vs, strict=True):
         assert pos[key] == tuple(p)
+
+
+def test_split_pinches_counts_no_handle_where_holes_touch() -> None:
+    """A flat grid with two square holes that touch at one vertex: with
+    the vertex split they are one hole, in one piece with no handle. Unsplit,
+    the touch counts as half a handle."""
+    n = 8
+    q = np.arange(n * n).reshape(n, n)
+    c = np.stack([q[:-1, :-1], q[1:, :-1], q[1:, 1:], q[:-1, 1:]], -1)
+    keep = np.ones(c.shape[:2], bool)
+    keep[2, 2] = keep[3, 3] = False
+    c = c[keep]
+    f = np.concatenate([c[:, [0, 1, 2]], c[:, [0, 2, 3]]])
+    t = topology(f, n * n)
+    assert (t["boundary_loops"], t["genus"]) == (2, 0.5)
+    g, src = split_pinches(f, n * n)
+    assert len(src) == n * n + 1 and src[-1] == q[3, 3]
+    assert np.array_equal(src[g], f)
+    t = topology(g, len(src))
+    assert (t["components"], t["boundary_loops"], t["genus"]) == (1, 2, 0)
+    # two sheets that touch at a vertex are two pieces
+    two = np.array([[0, 1, 2], [2, 3, 4]])
+    g, src = split_pinches(two, 5)
+    assert topology(g, len(src))["components"] == 2 and src[5] == 2
+    # a mesh with no pinch does not change
+    g, src = split_pinches(f[:1], n * n)
+    assert np.array_equal(g, f[:1]) and len(src) == n * n

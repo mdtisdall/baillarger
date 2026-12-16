@@ -198,6 +198,25 @@ def test_the_dseg_command_writes_the_bids_files(tmp_path: Path) -> None:
     )
 
 
+def test_without_the_correction_the_labels_are_the_inputs(tmp_path: Path) -> None:
+    a = synthetic_aseg()
+    t = white_dseg.wm_topo(a, VOX, correct=False)
+    assert not t.corrected and np.array_equal(t.dseg, white_dseg.to_outside(a)[0])
+    assert t.betti_before == t.betti_after == (2, 2, 1)
+    assert not t.fix_list and not t.moves and not len(t.diff) and not t.fixes.any()
+    # both kinds of run in one root: their diffs differ, and neither is refused
+    src = tmp_path / "in" / "sub-T01_ses-S1_aseg.nii.gz"
+    src.parent.mkdir()
+    nib.save(nib.nifti1.Nifti1Image(a, np.diag([*VOX, 1.0])), src)
+    out = ["--out", str(tmp_path / "deriv")]
+    white_dseg.main([str(src), *out])
+    white_dseg.main([str(src), "--uncorrected", *out])
+    p = white_dseg.dseg_path(tmp_path / "deriv", bids.entities(src))
+    side = white_dseg.dseg_sidecar(p)
+    assert side["Corrected"] is False and side["BettiAfter"] == [2, 2, 1]
+    assert side["HandleCutVoxels"] == side["CavityVoxels"] == 0
+
+
 # ---------------------------------------------------------------- cut faces
 
 

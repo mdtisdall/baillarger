@@ -2,7 +2,8 @@
 in one command (docs/plans/label-editing.md, Part 5).
 
     python -m baillarger.regenerate INPUT [--edits EDITS | --no-edits]
-        --root ROOT [--block-cells N] [--device DEVICE] [--workers N]
+        [--uncorrected] --root ROOT [--block-cells N] [--device DEVICE]
+        [--workers N]
 
 INPUT is the input labels (the excised dseg). EDITS is the diff of the label
 edits. With neither --edits nor --no-edits, the edits are the standard edits
@@ -10,7 +11,8 @@ file of INPUT (label_edits.standard_path, docs/formats/label-edits.md), if it
 is there; else, and with --no-edits, the command runs with no edits. It logs
 the edits file that it uses. The command calls, in this order:
 
-1. baillarger.white_dseg.write_wm_topo (INPUT, with EDITS);
+1. baillarger.white_dseg.write_wm_topo (INPUT, with EDITS; with --uncorrected,
+   no automatic correction of the WM mask);
 2. baillarger.white_surf.write_white_surface (the dseg of step 1);
 3. baillarger.white_overview.write_white_overview (the surface of step 2);
 4. baillarger.wm_sites.write_sites (the surface of step 2).
@@ -196,10 +198,11 @@ def _steps(
     block: int,
     device: str | None,
     workers: int | None,
+    correct: bool,
 ) -> Path:
     """The four steps, written into stage. Returns the fix table's path."""
     log.info("regenerate: step 1 of 4, the dseg (white_dseg)")
-    d = white_dseg.write_wm_topo(inp, stage, edits)
+    d = white_dseg.write_wm_topo(inp, stage, edits, correct)
     log.info("regenerate: step 2 of 4, the white surface (white_surf)")
     s = white_surf.write_white_surface(d["dseg"], stage, block, device)
     surf = s.paths["surf"]
@@ -222,10 +225,12 @@ def regenerate(
     block: int = BLOCK,
     device: str | None = None,
     workers: int | None = 4,
+    correct: bool = True,
 ) -> Regenerated:
     """Run the four steps on the input labels inp with the diff edits into a
     new directory in root, then move their files over the old files in root
-    (the module's docstring). First finishes a stopped run (finish). If a
+    (the module's docstring). correct: as for white_dseg.wm_topo. First
+    finishes a stopped run (finish). If a
     step fails, the new directory is deleted, the old outputs are unchanged,
     and the error is raised. Raises ValueError if edits is in root itself,
     or before the move if an output would replace inp or edits, and
@@ -243,7 +248,7 @@ def regenerate(
         stage = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=root))
         try:
             seeded = _seed(stage, root, inp)
-            table = _steps(inp, edits, stage, block, device, workers)
+            table = _steps(inp, edits, stage, block, device, workers, correct)
             _relocate(stage, root)
             rel = sorted(
                 r
@@ -306,6 +311,11 @@ def main(argv: list[str] | None = None) -> None:
     which.add_argument(
         "--no-edits", action="store_true", help="run with no label edits"
     )
+    ap.add_argument(
+        "--uncorrected",
+        action="store_true",
+        help="no automatic correction of the WM mask (white_dseg)",
+    )
     ap.add_argument("--root", required=True, type=Path, help="BIDS derivatives root")
     ap.add_argument("--block-cells", type=int, default=BLOCK, help="block size")
     ap.add_argument(
@@ -317,7 +327,15 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
     edits = None if a.no_edits else a.edits or standard_edits(a.input)
     log.info(f"regenerate: edits {edits if edits is not None else 'none'}")
-    r = regenerate(a.input, edits, a.root, a.block_cells, a.device, a.workers)
+    r = regenerate(
+        a.input,
+        edits,
+        a.root,
+        a.block_cells,
+        a.device,
+        a.workers,
+        not a.uncorrected,
+    )
     for p in r.files:
         print(f"written: {p}")
     for row in r.overrides:

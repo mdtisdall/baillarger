@@ -2,7 +2,7 @@
 
 SpecVersion `wm-dseg/1` (the corrected segmentation) and `wm-dseg-fixes/1`
 (the changes: an image, a fix table and a fix diff). Written by
-`python -m baillarger.white_dseg ASEG [--edits EDITS] --out DERIV`
+`python -m baillarger.white_dseg ASEG [--edits EDITS] [--uncorrected] --out DERIV`
 (`baillarger.white_dseg.write_wm_topo`); the keys are enforced by
 `baillarger.white_dseg.DSEG_SPEC` and `FIXES_SPEC`, and `tests/test_bids.py` checks
 that the tables below list the same keys, types and requirements.
@@ -91,6 +91,17 @@ of the mask is made handle- and cavity-free by construction, with the other
 pieces as background; a fill of one piece can touch another and make a
 handle or a cavity of the union, so the command checks the Betti numbers and
 writes nothing if b1 or b2 is not 0.
+
+### Without the correction
+
+With `--uncorrected`, steps 1 to 4 do not run. The labels are the input's, with
+the label edits applied and the labels of `TO_OUTSIDE` set to 0, so the WM mask
+keeps its cavities, its handles and its small pieces, and the guarantee above
+does not hold. The only fixes are the manual edits, and the fix diff is empty.
+`BettiAfter` is `BettiBefore`, `Corrected` is false, and `DiffInputs` has
+`Correction` `none`. The white surface of this segmentation has the topology of
+the labels; its contact with the cortex label (`docs/formats/white-surf.md`, The
+contact with the cortex) is the root sheet of the cortical analyses.
 
 ## The fixes
 
@@ -226,6 +237,7 @@ costs a `dseg` run.
 | `SmallPieceVoxels` | integer | yes | Voxels of those pieces: their value is 5 in the fixes image |
 | `ManualVoxels` | integer | yes | Edited voxels whose label differs from the input (0 without `--edits`) |
 | `Moves` | array of objects | yes | Per `manual_edit` fix, then per handle move, then per small piece: `Kind` (`manual`, `cut`, `fill` or `small_piece`), `Voxels` (count; for a handle move, its wall: a later move can change some back) and `Centre` (0-based voxel of the grid) |
+| `Corrected` | boolean | no | False if the automatic correction did not run (`--uncorrected`). Absent in a segmentation written before the key was: it ran |
 
 ## Sidecar keys: wm-dseg-fixes/1
 
@@ -240,5 +252,5 @@ costs a `dseg` run.
 | `FixDiff` | string | yes | The file name of the fix diff |
 | `DiffSHA256` | string | yes | The SHA-256 of the fix diff file |
 | `DiffVoxels` | integer | yes | The records of the fix diff |
-| `DiffInputs` | object | yes | `Labels`, `Edits` (if any), `Probability` (if any): SHA-256 of each input; `Code`: the baillarger version and commit |
+| `DiffInputs` | object | yes | `Labels`, `Edits` (if any), `Probability` (if any): SHA-256 of each input; `Code`: the baillarger version and commit; `Correction`: `none` with `--uncorrected`, else absent |
 | `Fixes` | object | yes | The number of fixes, by kind |

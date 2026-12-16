@@ -13,6 +13,10 @@ writes the antialiased field that the surface is marched from
 (docs/formats/white-antialias.md; read_field), so that a preview of a label edit
 solves the field again only near the edit (baillarger.antialias.local_solve) and
 re-marches only the blocks it touches (remarch).
+
+The surface's contact with the cortex label (contact) is marked on it: an open
+sheet with a border, the part of the surface that columns can start from. The
+surface stays closed, so that it has an inside and an outside everywhere.
 """
 
 import argparse
@@ -24,6 +28,8 @@ import nibabel as nib
 import numpy as np
 import numpy.typing as npt
 from nibabel.gifti.gifti import GiftiImage
+from scipy import sparse
+from scipy.sparse.csgraph import dijkstra
 
 from baillarger import antialias as AA
 from baillarger import backend
@@ -46,7 +52,15 @@ from baillarger.bids import (
 from baillarger.blocks import EmbeddedSource, PatchedSource, Source, open_volume
 from baillarger.gifti import DataArray, write_external
 from baillarger.handles import kuhn_betti
-from baillarger.mesh import BLOCK, MeshBlocks, marching_tetrahedra_blocks, topology
+from baillarger.labels import CORTEX_LABEL
+from baillarger.mesh import (
+    BLOCK,
+    MeshBlocks,
+    edge_points,
+    marching_tetrahedra_blocks,
+    split_pinches,
+    topology,
+)
 from baillarger.mesh_torch import MeshOps
 from baillarger.timing import Laps, log, log_to_stderr
 from baillarger.white_dseg import DSEG_SPEC
@@ -60,19 +74,25 @@ def mesh_pieces(
     v: npt.NDArray[np.floating[Any]], f: Int, voxel_mm: tuple[float, float, float]
 ) -> list[dict[str, Any]]:
     """Per connected piece, largest first (by vertices): V, F, boundary loops,
-    chi, genus and area in mm^2."""
+    chi, genus and area in mm^2. No two fans of a piece may meet at a vertex
+    (baillarger.mesh.split_pinches)."""
+    if not len(f):
+        return []
     _, flab = S.pieces(f, len(v))
     vox = np.asarray(voxel_mm, float)
     out = []
-    for p in range(int(flab.max()) + 1 if len(f) else 0):
-        fp = f[flab == p]
-        t = topology(fp, len(v))
+    order = np.argsort(flab, kind="stable")
+    for rows in np.split(order, np.cumsum(np.bincount(flab))[:-1]):
+        fp = f[rows]
+        # the piece's own vertex numbers: each piece costs its own size
+        used, loc = np.unique(fp, return_inverse=True)
+        t = topology(loc.reshape(-1, 3), len(used))
         e1 = (v[fp[:, 1]] - v[fp[:, 0]]) * vox
         e2 = (v[fp[:, 2]] - v[fp[:, 0]]) * vox
         area = 0.5 * np.linalg.norm(np.cross(e1, e2), axis=1).sum()
         out.append(
             dict(
-                V=int(np.unique(fp).size),
+                V=len(used),
                 F=int(len(fp)),
                 boundary_loops=int(t["boundary_loops"]),
                 chi=int(t["chi"]),
@@ -81,6 +101,53 @@ def mesh_pieces(
             )
         )
     return sorted(out, key=lambda t: -t["V"])
+
+
+# -------------------------------------------------- the contact with the cortex
+
+
+@dataclass(frozen=True)
+class Contact:
+    """The contact of a white surface with the cortex label (contact)."""
+
+    #: the contact's triangles, rows of the surface's faces
+    faces: npt.NDArray[np.bool_]
+    #: per vertex of the surface, the distance (mm) along the contact's edges
+    #: to its border; inf on a piece with no border; NaN off the contact
+    border_mm: F32
+    #: the length of the border (mm)
+    border_length_mm: float
+
+
+def contact(v_mm: Float, f: Int, at_cortex: npt.NDArray[np.bool_]) -> Contact:
+    """The contact of a surface (vertices in mm) with the cortex label:
+    the triangles whose three vertices are at_cortex. Every vertex lies on a grid
+    edge from a voxel of the mask to one outside it; at_cortex says that the one
+    outside has the cortex label. The border is the edges with one such
+    triangle."""
+    on = at_cortex[f].all(axis=1)
+    fc = f[on]
+    n = len(v_mm)
+    out = np.full(n, np.nan, np.float32)
+    if not len(fc):
+        return Contact(on, out, 0.0)
+    used, loc = np.unique(fc, return_inverse=True)
+    loc = loc.reshape(-1, 3)
+    m = len(used)
+    e = np.sort(np.concatenate([loc[:, [0, 1]], loc[:, [1, 2]], loc[:, [2, 0]]]), 1)
+    key, cnt = np.unique(e[:, 0].astype(np.int64) * m + e[:, 1], return_counts=True)
+    i, j = np.divmod(key, m)
+    p = np.asarray(v_mm, np.float64)[used]
+    length = np.linalg.norm(p[i] - p[j], axis=1)
+    rim = cnt == 1
+    d = np.full(m, np.inf)
+    if rim.any():
+        # a stored 0 is no edge for csgraph: an edge of length 0 gets a tiny one
+        g = sparse.coo_matrix((np.maximum(length, 1e-9), (i, j)), shape=(m, m))
+        src = np.unique(np.r_[i[rim], j[rim]])
+        d = dijkstra(g.tocsr(), directed=False, indices=src, min_only=True)
+    out[used] = d.astype(np.float32)
+    return Contact(on, out, float(length[rim].sum()))
 
 
 # ------------------------------------------------- the whole-hemisphere surface
@@ -115,6 +182,8 @@ SURF_SPEC = SidecarSpec(
         Key("DataSHA256", "object", True, "SHA-256 of each .dat, by name"),
         Key("Antialias", "object", True, "how the field was solved"),
         Key("Device", "string", True, "where the mesh steps ran"),
+        Key("ContactFile", "string", False, "the contact with the cortex (name)"),
+        Key("Contact", "object", False, "the contact's size and pieces"),
     ),
 )
 
@@ -167,6 +236,9 @@ def surface_paths(out: Path, ents: dict[str, str], hemi: str) -> dict[str, Path]
         ),
         normlen=derivative_path(
             out, ents, "white", ".func.gii", hemi=hemi, desc="smoothnormlen"
+        ),
+        contact=derivative_path(
+            out, ents, "white", ".func.gii", hemi=hemi, desc="contact"
         ),
         blocks=derivative_path(out, ents, "white", ".tsv", hemi=hemi, desc="blocks"),
         sidecar=derivative_path(out, ents, "white", ".json", hemi=hemi),
@@ -315,8 +387,11 @@ def write_white_surface(
     (docs/formats/white-surf.md). The surface is marching tetrahedra of the
     antialiased field of the mask (baillarger.antialias): the binary mesh's
     triangles, each vertex moved along its own grid edge, so no
-    self-intersections by construction. Raises ValueError if the mask has a
-    handle or a cavity. Returns the paths written."""
+    self-intersections by construction. The surface's contact with the cortex
+    label (contact) is written with it. Raises ValueError if the mask has a
+    handle or a cavity, unless the segmentation is uncorrected (its sidecar's
+    Corrected is false): the surface then has the mask's handles and
+    cavities. Returns the paths written."""
     dev = backend.device(device)
     log.info(f"device: {dev.name}")
     lap = Laps(dev)
@@ -336,7 +411,7 @@ def write_white_surface(
     lap("read, mask")
     b = kuhn_betti(mask[crop])
     lap("Betti check")
-    if b[1] or b[2]:
+    if side.get("Corrected", True) and (b[1] or b[2]):
         raise ValueError(
             f"{dseg.name}: the WM mask has Betti numbers {b}, not (b0, 0, 0)"
         )
@@ -389,6 +464,16 @@ def write_white_surface(
     del phi, field, v64
     f = f[:, [0, 2, 1]].copy()  # marching_tetrahedra points into the WM
     lap("marching")
+    # the vertex's grid edge runs from a voxel of the mask to one outside it, so
+    # an end with the cortex label is the one outside
+    labels = vol.read(tuple(slice(0, n) for n in vol.shape))
+    ends = edge_points(blocks.vertex_key, shape)
+    at_cortex = np.zeros(len(v), bool)
+    for q in ends:
+        at_cortex |= labels[tuple(q.T)] == CORTEX_LABEL[hemi]
+    del labels, ends, q
+    cont = contact(v * np.asarray(vox), f, at_cortex)
+    lap("contact")
     aff = np.asarray(img.affine, np.float64)
 
     def as_written(x: npt.NDArray[np.floating[Any]]) -> Float:
@@ -406,10 +491,23 @@ def write_white_surface(
     dat, ndat, ldat, kdat = write_surface_arrays(
         paths, v_mm, f, n, nlen, blocks.vertex_key, hemi
     )
+    cdat = write_external(
+        paths["contact"],
+        [
+            DataArray(
+                np.asarray(cont.border_mm, "<f4"),
+                "NIFTI_INTENT_NONE",
+                dict(Name="distance to the border of the cortex contact (mm)"),
+            )
+        ],
+        dict(AnatomicalStructurePrimary=STRUCTURE[hemi]),
+    )
     lap("write GIfTI")
     rows = write_block_index(paths["blocks"], v_mm, f, blocks, aff)
     lap("block index")
     pieces = mesh_pieces(v, f, (vox[0], vox[1], vox[2]))
+    fs, at = split_pinches(f[cont.faces], len(v))
+    sheet = mesh_pieces(v[at], fs, (vox[0], vox[1], vox[2]))
     lap("pieces")
     write_sidecar(
         paths["sidecar"],
@@ -434,14 +532,28 @@ def write_white_surface(
             NormalSmoothingSteps=NORMAL_STEPS,
             GridShape=[int(x) for x in img.shape[:3]],
             BlocksFile=paths["blocks"].name,
-            DataSHA256={d.name: file_sha256(d) for d in (dat, ndat, kdat, ldat)},
+            DataSHA256={d.name: file_sha256(d) for d in (dat, ndat, kdat, ldat, cdat)},
             Antialias=aa_summary,
             Device=dev.name,
+            ContactFile=paths["contact"].name,
+            Contact=dict(
+                CortexLabel=CORTEX_LABEL[hemi],
+                Faces=int(cont.faces.sum()),
+                BorderLengthMM=round(cont.border_length_mm, 3),
+                Pieces=sheet,
+            ),
         ),
     )
     lap("sidecar (hashes)")
     return SurfaceFiles(
-        dict(paths, dat=dat, normals_dat=ndat, keys_dat=kdat, normlen_dat=ldat)
+        dict(
+            paths,
+            dat=dat,
+            normals_dat=ndat,
+            keys_dat=kdat,
+            normlen_dat=ldat,
+            contact_dat=cdat,
+        )
     )
 
 
@@ -586,7 +698,9 @@ class WhiteSurface:
     vertex_ids, the vertices' indices in the whole mesh (for one block: the
     vertices its faces use), and vertex_key, their grid-edge keys
     (baillarger.mesh.MeshBlocks.vertex_key), which survive a remesh where
-    the surface did not change."""
+    the surface did not change. contact: per vertex, the distance (mm) to the
+    border of the contact with the cortex label, NaN off the contact (contact,
+    above); None for a surface written before the contact was."""
 
     v: Float
     f: Int
@@ -596,6 +710,17 @@ class WhiteSurface:
     vertex_key: Int
     affine: Float
     sidecar: dict[str, Any]
+    contact: F32 | None = None
+
+    @property
+    def contact_faces(self) -> npt.NDArray[np.bool_]:
+        """Which faces are in the contact with the cortex label: those whose
+        three vertices are. Raises ValueError if the surface has no contact
+        file."""
+        if self.contact is None:
+            raise ValueError("the surface has no contact file: write it again")
+        out: npt.NDArray[np.bool_] = ~np.isnan(self.contact)[self.f].any(axis=1)
+        return out
 
     @classmethod
     def load(
@@ -621,6 +746,12 @@ class WhiteSurface:
             str(surf.with_name(side["EdgeKeysFile"])), mmap=True
         )
         words = kg.darrays[0].data  # (n, 2) int32: low, high
+        cont = None
+        if "ContactFile" in side:
+            cg = GiftiImage.from_filename(
+                str(surf.with_name(side["ContactFile"])), mmap=True
+            )
+            cont = cg.darrays[0].data
         if block is None:
             f = np.asarray(tri, np.int64)
             ids = np.arange(len(pts))
@@ -645,6 +776,7 @@ class WhiteSurface:
             key.astype(np.int64),
             aff,
             side,
+            None if cont is None else np.asarray(cont[ids], np.float32),
         )
 
     def check(self, dseg: Path) -> None:
