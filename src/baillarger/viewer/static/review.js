@@ -4,6 +4,10 @@
 // not. The pane holds no stream 1 logic: the server calls phase 1.3's code for the queue, the random sites, the choices,
 // their previews, the log and the edits.
 // "accept the fix" (accept-fix) shows at an override site only: it writes the site's fix's labels into the edits.
+// "apply the wall" (apply-wall; the button names the move: make the wall WM, or cut it) shows at a contact-handle site
+// only: it writes the wall's labels into the edits. The wall's voxels are outlined in green on the slices from the opening
+// of the site. At a site of the contact's small pieces and border loops the pane says their size and the labels past the
+// border. On a dseg made without the topology correction (/review/queue: corrected) the previews say nothing of a correction.
 //
 // The brush has two modes. paint: the labels of the menu (outside, WM, cortex and the eraser "input label", which gives the
 // voxels their input label again); its submit writes into the edits (/review/paint). Undo (/review/undo) takes back the last
@@ -54,7 +58,8 @@
 // (/review/surface-preview/cut, viewer.outlines.plane_cut) in pink over the surface's yellow outline (not green: the
 // fixes image fills manual edits green), and the volume pane's key names the line while the preview is on. Both lines are
 // drawn in the lines hook, after every plug-in's squares, with a dark edge (BVAPI.lineStroke). The preview is
-// approximate; regenerate is exact. Key v (or the button) shows the 3D view in place of this pane, and back.
+// approximate; regenerate is exact. The contact with the cortex label is drawn in full colour, the rest of the closed
+// surface darker (3D) or faint (slices), as static/overlays.js draws the surface's outline. Key v (or the button) shows the 3D view in place of this pane, and back.
 //
 // Timing: opening a site starts its reviewer time; submit sends the seconds from opening to submitting. A scribble's time
 // runs from its first stroke to its submit. A random site does not show that it is random until it is answered, so that
@@ -62,14 +67,19 @@
 const CHOICES = [   // [name, key, label]
   ["remove-strand", "1", "remove strand"], ["thicken", "2", "thicken"], ["fill-gap", "3", "fill gap"],
   ["widen-gap", "4", "widen gap"], ["leave", "5", "leave"], ["manual-paint", "6", "manual paint"],
-  ["accept-fix", "7", "accept the fix"],
+  ["accept-fix", "7", "accept the fix"], ["apply-wall", "7", "apply the wall"],
 ];
+// the kind of site that has the choice; a choice not named here is one of every site
+const ONLY_AT = { "accept-fix": "override", "apply-wall": "contact-handle" };
+const offered = c => !ONLY_AT[c] || (!!R.cur && R.cur.kind === ONLY_AT[c]);
+const APPLY_TEXT = { fill: "make the wall WM", cut: "cut the wall" };
 const SITE_PX = 10;   // px per voxel (at least) when a site opens
 const COL = { answer: "rgba(64, 224, 255, 0.85)", correction: "rgba(255, 140, 0, 0.85)", site: "rgba(255, 255, 255, 0.9)",
-  pending: "rgba(255, 0, 255, 0.95)", proposal: "rgba(255, 255, 255, 0.95)" };   // proposal: not the surface outline's yellow
+  wall: "rgba(170, 255, 60, 0.95)", pending: "rgba(255, 0, 255, 0.95)", proposal: "rgba(255, 255, 255, 0.95)" };   // proposal: not the surface outline's yellow
 const STROKE_RGB = { wm: [245, 245, 245], cortex: [255, 70, 90], outside: [70, 140, 255], input: [255, 0, 255] };
 const PREVIEW_POLL_MS = 400;
 const SURF_COL = { cut: "rgba(255, 120, 190, 0.95)", working: [0.45, 0.7, 1.0], preview: [0.3, 1.0, 0.5] };
+const OFF_SHADE = 0.45;   // the preview blocks' colour off the contact with the cortex label
 // the most preview voxels drawn on one tile; above it the tile draws the first MAX_DRAWN and says so. Measured with R.bench
 // on the laptop (Chrome, 1200 x 800): 13,189 squares in 3.3 ms, so 50,000 take about 12.5 ms, within one frame at 60 fps
 const MAX_DRAWN = 50000;
@@ -132,6 +142,7 @@ function pane() {
   <div class="help" style="position:static;padding:2px 8px">keys: 1–7 choices · t thicken radius · Enter submit · s skip · n next ·
     b brush on/off · p paint/scribble · g grow · a accept the proposal · w WM · c cortex · o outside · e eraser (input label) · [ ] brush radius · x submit strokes ·
     u undo the last write into the edits · Esc clear strokes · v 3D view. Row: open that site.
+    <span style="color:${COL.wall}">□</span> the site's wall ·
     Preview: <span style="color:${COL.answer}">■ the answer</span> <span style="color:${COL.correction}">■ the correction</span> ·
     <span style="color:${COL.pending}">□</span> pending edits (not yet in the dseg), filled in their label's colour ·
     <span style="color:${COL.proposal}">□</span> the grow proposal, filled in its label's colour ·
@@ -235,9 +246,9 @@ function table() {
   const rows = R.sites.map(s => {
     const kind = s.kind === null ? "site" : s.kind;   // a random site before its answer: no kind
     return `<tr data-id="${esc(s.id)}" class="${R.cur && R.cur.id === s.id ? "cur" : ""}"><td>${esc(s.id)}</td><td style="text-align:left">${esc(kind)}</td>
-      <td>${s.rank ?? ""}</td><td>${s.score === null || s.score === undefined ? "" : Number(s.score).toFixed(3)}</td><td class="st-${s.state.replace(" ", "")}">${s.state}</td></tr>`;
+      <td>${s.rank ?? ""}</td><td>${s.size ?? (s.score === null || s.score === undefined ? "" : Number(s.score).toFixed(3))}</td><td class="st-${s.state.replace(" ", "")}">${s.state}</td></tr>`;
   }).join("");
-  $("rvtable").innerHTML = `<table><tr><th>site</th><th style="text-align:left">kind</th><th>rank</th><th>score</th><th>state</th></tr>${rows}</table>`;
+  $("rvtable").innerHTML = `<table><tr><th>site</th><th style="text-align:left">kind</th><th>rank</th><th>size or score</th><th>state</th></tr>${rows}</table>`;
   for (const tr of $("rvtable").querySelectorAll("tr[data-id]")) tr.onclick = () => open(tr.dataset.id);
 }
 async function refresh() {
@@ -273,18 +284,28 @@ function show(site) {   // the site is shown (the server recorded it): move ther
   const mm = site.mm, BV = R.api.BV; for (const t of BV.tiles) { BV.C[t.r] = mm[t.r]; BV.C[t.u] = mm[t.u]; }
   BV.s = Math.max(BV.s, SITE_PX / R.vs);   // at least SITE_PX px per voxel, so that the preview squares show; a closer zoom stays
   R.api.crossHere(mm); R.api.update();
+  site.by = site.wall ? bySlice(site.wall.map(v => ["wall", v])) : null;
   $("rvsite").style.display = ""; $("rvsname").textContent = `site ${site.id}` + (site.kind ? ` (${site.kind})` : "") +
-    (site.proposal ? `, proposed: ${site.proposal}` : "");
+    (site.proposal ? `, proposed: ${site.proposal}` : "") + contactText(site);
   for (const b of document.querySelectorAll("#rvsite button[data-choice]")) {
-    b.style.outline = ""; if (b.dataset.choice === "accept-fix") b.style.display = site.kind === "override" ? "" : "none";
+    b.style.outline = ""; b.style.display = offered(b.dataset.choice) ? "" : "none";
+    if (b.dataset.choice === "apply-wall" && site.move) b.textContent = `7 ${APPLY_TEXT[site.move]}`;
     b.style.borderStyle = b.dataset.choice === site.proposal ? "dashed" : "";   // the proposed choice (a site with creases)
   }
   $("rvprev").textContent = "pick a choice to see its preview"; $("rvprev").style.color = "";
   const s = R.sites.find(x => x.id === site.id); if (s && s.state === "not shown") s.state = "shown"; table();
 }
+// what the row of a contact site says (wm-sites/1)
+function contactText(s) {
+  if (s.kind === "contact-handle") return `: a wall of ${s.wall.length} voxel${s.wall.length === 1 ? "" : "s"} to ${s.move === "fill" ? "make WM" : "cut from the WM"}`;
+  if (s.length_mm === null || s.length_mm === undefined) return "";
+  return (s.area_mm2 === null ? ": a border loop" : `: a piece of ${s.area_mm2.toFixed(2)} mm², border`) + ` ${s.length_mm.toFixed(1)} mm long` +
+    (s.beyond ? `; past it: ${s.beyond.join(", ")}` : "");
+}
 function params(c) { return c === "thicken" ? { radius: Number($("rvthick").value) } : {}; }
 async function choose(c) {
   if (!R.cur) { say("open a site first", true); return; }
+  if (!offered(c)) { say(`${c} is a choice of a ${ONLY_AT[c]} site only`, true); return; }
   if (c === "manual-paint" && closed()) { say(closed(), true); return; }
   if (c === "manual-paint" && !setMode("paint")) return;
   R.choice = c; R.params = params(c); const seq = ++R.previewSeq;
@@ -296,10 +317,12 @@ async function choose(c) {
   const r = await askPreview({ site: R.cur.id, choice: c, params: R.params }, seq); if (!r) return;
   R.preview = index(r); R.api.draw();
   const w = r.overrides ? "\n⚠ the correction overrides this answer: the automatic fix changes the voxels that the answer sets" : "";
-  $("rvprev").textContent = `${c}: the answer changes ${r.answer.length} voxels, then the correction changes ${r.correction.length}` +
+  $("rvprev").textContent = `${c}: the answer changes ${r.answer.length} voxels` + corrText(r) +
     ` (${(r.seconds ?? 0).toFixed(2)} s)` + w + cutNote(r);
   $("rvprev").style.color = r.overrides ? "#ffd23f" : "";
 }
+// what the correction then does; nothing on a dseg made without it
+const corrText = r => R.meta.corrected ? `, then the correction changes ${r.correction.length}` : "";
 const cutNote = r => r.cut_by_box ? "\nthe preview's box cuts WM: the correction outside the box is not shown (approximate)" : "";
 // a preview request, polled while it runs as a job on the server; null if it failed or a newer request (seq) replaced it
 async function askPreview(body, seq) {
@@ -321,8 +344,8 @@ async function strokesPreview() {
   const r = await askPreview({ site: R.cur.id, choice: "manual-paint", params: {}, strokes: paintStrokes() }, seq); if (!r) return;
   R.preview = index(r); R.api.draw();
   const w = r.overrides ? "\n⚠ the correction would change edited voxels (of these strokes or of the pending edits): Submit is allowed" : "";
-  $("rvprev").textContent = `manual paint: the strokes and the pending edits near them change ${r.answer.length} voxels, then the` +
-    ` correction changes ${r.correction.length} (${(r.seconds ?? 0).toFixed(2)} s)` + w + cutNote(r) + "\n" + how;
+  $("rvprev").textContent = `manual paint: the strokes and the pending edits near them change ${r.answer.length} voxels` + corrText(r) +
+    ` (${(r.seconds ?? 0).toFixed(2)} s)` + w + cutNote(r) + "\n" + how;
   $("rvprev").style.color = r.overrides ? "#ffd23f" : "";
 }
 // [kind, voxel] entries by slice: for each voxel axis a, a map from the voxel's index along a to its entries
@@ -445,7 +468,7 @@ async function scribble() {
 
 // ------------------------------------------------------------------ the surface preview (the module comment)
 // the binary answers of the server (baillarger.viewer.columns.encode: a JSON header, then the arrays)
-const TYPES = { int32: Int32Array, float32: Float32Array };
+const TYPES = { uint8: Uint8Array, int32: Int32Array, float32: Float32Array };
 function decode(buf) {
   const n = new Uint32Array(buf, 0, 1)[0], head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, n))), out = {};
   for (const t of head.arrays) out[t.name] = new TYPES[t.dtype](buf, 4 + n + t.offset, t.shape.reduce((a, b) => a * b, 1));
@@ -472,7 +495,7 @@ async function surfacePreview() {
   if (seq !== S.seq) return;
   const [head, a] = decode(buf), preview = new Map(); let kv = 0, kf = 0;
   for (const [i, j, k, nv, nf, kind] of head.blocks) {
-    const m = { id: [i, j, k], kind, v: a.v.subarray(3 * kv, 3 * (kv + nv)), f: a.f.subarray(3 * kf, 3 * (kf + nf)) };
+    const m = { id: [i, j, k], kind, v: a.v.subarray(3 * kv, 3 * (kv + nv)), f: a.f.subarray(3 * kf, 3 * (kf + nf)), c: a.c.subarray(kv, kv + nv) };
     (kind ? preview : S.working).set(`${i},${j},${k}`, m); kv += nv; kf += nf;
   }
   S.preview = preview; S.rev = r.revision; S.job = r.job; S.cells = r.cells; S.cuts.clear(); S.last = r;
@@ -508,7 +531,7 @@ function showSurface() {
   let o = 0, q = 0; const top = [0, 0, 0];
   for (const m of shown.values()) {
     const n = m.v.length / 3, c = m.kind ? SURF_COL.preview : SURF_COL.working;
-    for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { pos[3 * (o + i) + k] = m.v[3 * i + k] * vox[k]; col[3 * (o + i) + k] = c[k]; }
+    for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { pos[3 * (o + i) + k] = m.v[3 * i + k] * vox[k]; col[3 * (o + i) + k] = c[k] * (m.c[i] ? 1 : OFF_SHADE); }
     for (let t = 0; t < m.f.length; t += 3) {   // vertex normals: the sum of the faces' normals (area-weighted)
       const a = o + m.f[t], b = o + m.f[t + 1], d = o + m.f[t + 2]; idx[q++] = a; idx[q++] = b; idx[q++] = d;
       const u = [0, 1, 2].map(k => pos[3 * b + k] - pos[3 * a + k]), w = [0, 1, 2].map(k => pos[3 * d + k] - pos[3 * a + k]);
@@ -559,18 +582,13 @@ function surfaceCut(g, t) {
   if (!c) {
     c = { seg: null }; S.cuts.set(key, c); const job = S.job;
     fetch(`/review/surface-preview/cut?job=${encodeURIComponent(job)}&axis=${t.n}&mm=${mm}`)
-      .then(r => { if (!r.ok) throw new Error(`${r.status}`); return r.arrayBuffer(); })
+      .then(r => { if (!r.ok) throw new Error(`${r.status}`); c.contact = window.OVL.contactCount(r); return r.arrayBuffer(); })
       .then(b => { c.seg = new Float32Array(b); if (S.job === job) R.api.draw(); })
       .catch(e => { S.cuts.delete(key); R.api.log(`surface preview cut: ${e.message}`); });
     return;
   }
   if (!c.seg || !c.seg.length) return;
-  const s = c.seg, a = [0, 0, 0], b = [0, 0, 0]; g.beginPath();
-  for (let i = 0; i < s.length; i += 6) {
-    a[0] = s[i]; a[1] = s[i + 1]; a[2] = s[i + 2]; b[0] = s[i + 3]; b[1] = s[i + 4]; b[2] = s[i + 5];
-    const p = R.api.w2px(t, a), q = R.api.w2px(t, b); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]);
-  }
-  R.api.lineStroke(g, SURF_COL.cut, 1.5);
+  window.OVL.contactLines(g, t, c.seg, c.contact, SURF_COL.cut, 1.5, {});
 }
 
 // ------------------------------------------------------------------ drawing on #bvo
@@ -611,6 +629,7 @@ function draw2d(g, t) {
     const rgb = STROKE_RGB[s.key] || [255, 210, 63], vs = [...s.voxels.values()].filter(v => v[n] === k);
     squares(g, t, vs, `rgba(${rgb.join(",")}, 0.6)`);
   }
+  if (R.cur && R.cur.by) squares(g, t, R.cur.by[n].get(k) || [], () => null, MAX_DRAWN, COL.wall);
   if (R.cur) {   // the site: a ring round its centre
     const [x, y] = R.api.w2px(t, R.cur.mm); g.strokeStyle = COL.site; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 9, 0, 2 * Math.PI); g.stroke();
   }
@@ -646,7 +665,7 @@ function pointer(type, e, h) {   // brush mode: a left drag paints one stroke of
 // ------------------------------------------------------------------ keys
 function keys(e) {
   if (!R.on || e.metaKey || e.ctrlKey || e.altKey || ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
-  const c = CHOICES.find(x => x[1] === e.key && (x[0] !== "accept-fix" || (R.cur && R.cur.kind === "override")));
+  const c = CHOICES.find(x => x[1] === e.key && offered(x[0]));
   const act = c ? () => choose(c[0]) : {
     Enter: () => (R.cur ? submit() : submitStrokes()), s: skip, n: next, x: submitStrokes, u: undo,
     p: () => setMode(R.mode === "paint" ? "scribble" : "paint"),

@@ -1,9 +1,9 @@
-// The overlay (wave 2.1, Part B): any per-vertex scalar map on the white surface (a GIFTI file given with --overlay,
-// served by baillarger.viewer.overlay) as the colours of the overview in the 3D surface pane. Nothing here knows what
+// The overlay (wave 2.1, Part B): any per-vertex scalar map on the white surface (the surface's own contact file, or a
+// GIFTI file given with --overlay, served by baillarger.viewer.overlay) as the colours of the overview in the 3D surface pane. Nothing here knows what
 // the maps are.
 //
 // - GET /overlay/meta: the files and their maps, with the 1st, 50th and 99th percentiles of each map's finite values.
-//   A 404 (no --overlay) hides the overlay controls.
+//   A 404 (no contact file and no --overlay) hides the overlay controls.
 // - GET /overlay/<file>/<map>?agg=max|min: one float32 for each overview vertex: the largest (or smallest) value of the
 //   overview vertex and of the true vertices that its faces carry, so that one true vertex is not lost in the overview.
 //   The colours go to the 3D pane through the page's colour hook (VIEWER.hooks.colour); "none" gives the grey of before.

@@ -82,6 +82,7 @@ SITE_CHOICES = (
     "leave",
     "manual-paint",
     "accept-fix",
+    "apply-wall",
 )
 #: how a site was chosen
 HOW = ("ranked", "random", "none")

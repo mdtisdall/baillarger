@@ -381,6 +381,7 @@ def preview(
     radius: int = 1,
     reach: int = 4,
     halo_mm: float = 1.0,
+    correct: bool = True,
 ) -> Preview:
     """The answer at the site, then the correction on a box round it, with
     the answer's voxels as edited voxels, which the correction changes last
@@ -392,6 +393,10 @@ def preview(
     voxels, plus a halo of `halo_mm` on each side (rounded up to whole
     voxels per axis), cut by the edges of the labels. Outside the box the
     correction sees no WM.
+
+    With correct False (the labels are a segmentation made without the
+    topology correction: wm-dseg/1, Corrected false) there is no correction,
+    and the box cuts nothing that the preview needs.
     """
     # the import is here: white_dseg is heavy, and the choices do not need it
     from baillarger import white_dseg
@@ -428,6 +433,9 @@ def preview(
     lo = np.maximum(lo - halo, 0)
     hi = np.minimum(hi + halo, np.asarray(shape, np.int64))
     box = tuple(slice(int(p), int(q)) for p, q in zip(lo, hi, strict=True))
+    none = Change(np.zeros((0, 3), np.int64), np.zeros(0, np.int64))
+    if not correct:
+        return Preview(ch, none, False, box, False)
     a = apply(lab, ch)[box]
     wm = _wm(a, hemi)
     cut = False
@@ -436,7 +444,6 @@ def preview(
             cut = True
         if box[ax].stop < shape[ax] and wm.take(-1, axis=ax).any():
             cut = True
-    none = Change(np.zeros((0, 3), np.int64), np.zeros(0, np.int64))
     if not wm.any():
         return Preview(ch, none, False, box, cut)
     # the answer as label edits on the box's grid

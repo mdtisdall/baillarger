@@ -391,6 +391,8 @@ def test_the_white_mode_serves_every_route(
             "/columns/section?v=0&radius=0.5&u=1,0,0&mode=mean",
             "/vertex/true?v=0",
             "/vertex/overview?v=0,1,2",
+            "/overlay/meta",  # the surface's contact file
+            "/overlay/at?v=0",
         ]
         for r in routes:
             assert settled(base + r)[0] == 200, r
@@ -398,12 +400,7 @@ def test_the_white_mode_serves_every_route(
             assert get(f"{base}/volume/{name['name']}/meta")[0] == 200, name
         key = VC.decode(settled(f"{base}/columns?v=0&radius=0.5")[1])[0]["key"]
         assert get(f"{base}/columns/{key}.tck")[0] == 200
-        for r in [
-            "/overlay/meta",
-            "/overlay/a/b",
-            "/overlay/a/b/sites",
-            "/overlay/at?v=0",
-        ]:
+        for r in ["/overlay/a/b", "/overlay/a/b/sites"]:
             assert get(base + r)[0] == 404, r  # without --overlay
         for gone in [
             "/filters",

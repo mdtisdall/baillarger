@@ -21,6 +21,11 @@ and the outline says so (`source` "overview"; display only).
 
 A segment is kept if at least one of its ends is inside the box on the two in-plane
 axes (with EPS_MM of tolerance). Segments are not clipped to the box.
+
+The contact with the cortex label (docs/formats/white-surf.md): on a surface that has
+its contact file, the segments of the contact's faces come first, and the outline says
+how many they are (`contact`; the header X-Contact-Segments). On the overview, a face
+whose three vertices are in the contact counts as a face of it.
 """
 
 from collections.abc import Sequence
@@ -58,6 +63,9 @@ class Outline:
     faces_read: int
     #: the faces of the blocks that meet the box, from the table
     faces_in_box: int
+    #: how many of the segments, the first ones, are of the contact with the cortex
+    #: label; None: the surface has no contact
+    contact: int | None = None
 
 
 def plane_cut(points: Any, f: Int, axis: int, mm: float) -> Float:
@@ -94,6 +102,16 @@ def plane_cut(points: Any, f: Int, axis: int, mm: float) -> Float:
     return out
 
 
+def parted_cut(
+    points: Any, f: Int, on: npt.NDArray[np.bool_] | None, axis: int, mm: float
+) -> tuple[Float, Float]:
+    """plane_cut of the faces on (the contact's), then of the others. on None: no
+    face is on."""
+    if on is None:
+        on = np.zeros(len(f), bool)
+    return plane_cut(points, f[on], axis, mm), plane_cut(points, f[~on], axis, mm)
+
+
 class Outlines:
     """Cuts of a white surface; see the module docstring.
 
@@ -101,7 +119,9 @@ class Outlines:
     blocks: its block table (columns block_i block_j block_k vertex_start vertex_stop
     face_start face_stop min_i min_j min_k max_i max_j max_k), bounds in voxel
     coordinates; affine: voxel -> world; ov_vertices (world mm) and ov_faces: the
-    overview."""
+    overview; contact (n,): NaN at a vertex off the contact with the cortex label
+    (white_surf.WhiteSurface.contact), None for none; ov_ids: the overview's vertices
+    as true vertices, needed with contact."""
 
     def __init__(
         self,
@@ -112,6 +132,8 @@ class Outlines:
         ov_vertices: npt.ArrayLike,
         ov_faces: Int,
         limit: int = FACE_LIMIT,
+        contact: npt.NDArray[np.floating[Any]] | None = None,
+        ov_ids: Int | None = None,
     ) -> None:
         self.vertices = vertices
         self.faces = faces
@@ -120,6 +142,12 @@ class Outlines:
         self.ov_vertices = np.asarray(ov_vertices, np.float64)
         self.ov_faces = np.asarray(ov_faces)
         self.limit = int(limit)
+        self.contact = contact
+        self._ov_on: npt.NDArray[np.bool_] | None = None
+        if contact is not None:
+            if ov_ids is None:
+                raise ValueError("contact needs ov_ids")
+            self._ov_on = ~np.isnan(contact[ov_ids])[self.ov_faces].any(1)
         p = self.ov_vertices[self.ov_faces]  # (m, 3, 3)
         self._ov_lo: Float = p.min(1) if len(p) else np.zeros((0, 3))
         self._ov_hi: Float = p.max(1) if len(p) else np.zeros((0, 3))
@@ -136,6 +164,8 @@ class Outlines:
             w.S.world(w.ov.v),
             w.ov.f,
             limit,
+            w.W.contact,
+            w.ov.vertex_ids,
         )
 
     def cut(
@@ -167,10 +197,33 @@ class Outlines:
             return self._overview(axis, mm, lo_, hi_, in_box)
         parts = [self.faces[int(r[5]) : int(r[6])] for r in rows if r[6] > r[5]]
         if not parts:
-            return Outline(np.zeros((0, 2, 3), np.float32), "true", 0, in_box)
+            n = None if self.contact is None else 0
+            return Outline(np.zeros((0, 2, 3), np.float32), "true", 0, in_box, n)
         f = np.concatenate(parts)
-        seg = segments_in_box(plane_cut(self.vertices, f, axis, mm), axis, lo_, hi_)
-        return Outline(seg.astype(np.float32), "true", len(f), in_box)
+        on = None
+        if self.contact is not None:
+            on = ~np.isnan(self.contact[f.ravel()]).reshape(-1, 3).any(1)
+        cut = parted_cut(self.vertices, f, on, axis, mm)
+        return self._outline(cut, axis, lo_, hi_, "true", len(f), in_box)
+
+    def _outline(
+        self,
+        cut: tuple[Float, Float],
+        axis: int,
+        lo: Float,
+        hi: Float,
+        source: str,
+        read: int,
+        in_box: int,
+    ) -> Outline:
+        a, b = (segments_in_box(s, axis, lo, hi) for s in cut)
+        return Outline(
+            np.concatenate([a, b]).astype(np.float32),
+            source,
+            read,
+            in_box,
+            None if self.contact is None else len(a),
+        )
 
     def _overview(
         self, axis: int, mm: float, lo: Float, hi: Float, in_box: int
@@ -178,8 +231,9 @@ class Outlines:
         """The cut of the overview faces whose vertices' bounding box meets the box."""
         near = np.all(self._ov_lo <= hi, axis=1) & np.all(self._ov_hi >= lo, axis=1)
         f = self.ov_faces[near]
-        seg = segments_in_box(plane_cut(self.ov_vertices, f, axis, mm), axis, lo, hi)
-        return Outline(seg.astype(np.float32), "overview", len(f), in_box)
+        on = None if self._ov_on is None else self._ov_on[near]
+        cut = parted_cut(self.ov_vertices, f, on, axis, mm)
+        return self._outline(cut, axis, lo, hi, "overview", len(f), in_box)
 
 
 def segments_in_box(seg: Float, axis: int, lo: Float, hi: Float) -> Float:
@@ -196,6 +250,11 @@ def segments_in_box(seg: Float, axis: int, lo: Float, hi: Float) -> Float:
 def encode(o: Outline) -> bytes:
     """The segments as little-endian float32: per segment end a then end b, x y z."""
     return np.ascontiguousarray(o.segments, dtype="<f4").tobytes()
+
+
+def contact_header(o: Outline) -> dict[str, str]:
+    """The header that gives the number of the contact's segments, if known."""
+    return {} if o.contact is None else {"X-Contact-Segments": str(o.contact)}
 
 
 def parse_floats(s: str, n: int, name: str) -> list[float]:
@@ -230,5 +289,6 @@ def outline_response(
         "X-Faces-Read": str(o.faces_read),
         "X-Faces-In-Box": str(o.faces_in_box),
         "X-Segments": str(len(o.segments)),
+        **contact_header(o),
     }
     return encode(o), headers
