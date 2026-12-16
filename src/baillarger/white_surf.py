@@ -58,6 +58,7 @@ from baillarger.mesh import (
     MeshBlocks,
     edge_points,
     marching_tetrahedra_blocks,
+    split_pinches,
     topology,
 )
 from baillarger.mesh_torch import MeshOps
@@ -73,8 +74,8 @@ def mesh_pieces(
     v: npt.NDArray[np.floating[Any]], f: Int, voxel_mm: tuple[float, float, float]
 ) -> list[dict[str, Any]]:
     """Per connected piece, largest first (by vertices): V, F, boundary loops,
-    chi, genus and area in mm^2. The genus of a closed surface is an integer; a
-    sheet that meets itself at a single vertex can have a half-integer."""
+    chi, genus and area in mm^2. No two fans of a piece may meet at a vertex
+    (baillarger.mesh.split_pinches)."""
     if not len(f):
         return []
     _, flab = S.pieces(f, len(v))
@@ -95,7 +96,7 @@ def mesh_pieces(
                 F=int(len(fp)),
                 boundary_loops=int(t["boundary_loops"]),
                 chi=int(t["chi"]),
-                genus=int(g) if (g := t["genus"]) == int(g) else g,
+                genus=int(t["genus"]),
                 area_mm2=round(float(area), 3),
             )
         )
@@ -505,7 +506,8 @@ def write_white_surface(
     rows = write_block_index(paths["blocks"], v_mm, f, blocks, aff)
     lap("block index")
     pieces = mesh_pieces(v, f, (vox[0], vox[1], vox[2]))
-    sheet = mesh_pieces(v, f[cont.faces], (vox[0], vox[1], vox[2]))
+    fs, at = split_pinches(f[cont.faces], len(v))
+    sheet = mesh_pieces(v[at], fs, (vox[0], vox[1], vox[2]))
     lap("pieces")
     write_sidecar(
         paths["sidecar"],

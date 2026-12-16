@@ -121,8 +121,11 @@ that side from the surface, and an open sheet has no side past its border.
 
 The sidecar's `Contact` describes the sheet: `CortexLabel`; `Faces`, its
 triangles; `BorderLengthMM`; and `Pieces`, with the same keys as the surface's
-`Pieces`. `genus` is the number of handles of a piece. It is a half-integer where
-a piece meets itself at a single vertex.
+`Pieces`. `genus` is the number of handles of a piece. The contact can touch
+itself at a single vertex of the surface. There it is counted as not joined: each
+fan of triangles round the vertex has its own vertex
+(`baillarger.mesh.split_pinches`). Counted as joined, each such touch of a piece
+with itself would be half a handle.
 
 ## The GIfTI files
 
