@@ -44,7 +44,7 @@ def row(rank: int, kind: str, c: tuple[int, int, int]) -> dict[str, Any]:
     r: dict[str, Any] = {k: 0 for k in WS.COLUMNS}
     r.update(rank=rank, kind=kind, i=c[0], j=c[1], k=c[2], tissue="grey matter")
     r.update(fix=FIX if kind == "override" else 0)
-    r.update(wm_thickness=1.0, gap_width=0.0, **WS.NO_CREASE)
+    r.update(wm_thickness=1.0, gap_width=0.0, **WS.NO_CREASE, **WS.NO_CONTACT)
     if c == CREASED:
         r.update(creases=1, crease_angle=160.0, proposal="remove-strand")
     return r
