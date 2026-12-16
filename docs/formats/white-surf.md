@@ -22,6 +22,8 @@ and `ses`, hemisphere `<h>` (`R` or `L`):
 | `sub-<sub>_ses-<ses>_hemi-<h>_desc-smoothnormlen_white.dat` | Their data |
 | `sub-<sub>_ses-<ses>_hemi-<h>_desc-edgekeys_white.func.gii` | GIfTI XML: each vertex's grid-edge key, as external binary data |
 | `sub-<sub>_ses-<ses>_hemi-<h>_desc-edgekeys_white.dat` | Their data |
+| `sub-<sub>_ses-<ses>_hemi-<h>_desc-contact_white.func.gii` | GIfTI XML: the contact with the cortex label, as external binary data |
+| `sub-<sub>_ses-<ses>_hemi-<h>_desc-contact_white.dat` | Their data |
 | `sub-<sub>_ses-<ses>_hemi-<h>_desc-blocks_white.tsv` | The block index |
 | `sub-<sub>_ses-<ses>_hemi-<h>_white.json` | Sidecar, `white-surf/1` |
 | `sub-<sub>_ses-<ses>_hemi-<h>_desc-antialias_white.nii`, `.json` | The antialiased field that the surface is marched from, and its sidecar: see `white-antialias.md` |
@@ -37,8 +39,11 @@ follow its entity order, and the `.dat` and `desc-blocks` files are ours.
 ## The surface
 
 The surface of the corrected segmentation's WM mask (its voxels with one of
-`FilledLabels`); the command refuses a mask whose Betti numbers are not
-(b0, 0, 0), so each piece is a closed genus-0 surface.
+`FilledLabels`). Each piece is a closed surface. For a segmentation with the
+topology correction, the command refuses a mask whose Betti numbers are not
+(b0, 0, 0), so each piece has genus 0. For one without it (`Corrected` false,
+`docs/formats/wm-dseg.md`), the surface has the handles and the cavities of the
+labels.
 
 It is marching tetrahedra, on the Kuhn tetrahedralization of the grid, of the
 mask's antialiased field φ at 0 (`baillarger.antialias`): φ ≥ `Eps` at every
@@ -91,10 +96,33 @@ On the first hemisphere (INDD121850, R, 0.16 mm) \|n̄\| ran from 0.038 to
 values were on WM threads 1–2 voxels thick, the tips of thin strands, small
 loops and crumbs.
 
-The surface has no per-vertex cortex label: every vertex is a column root.
-Columns run out from the WM until they reach background (label 0) or a
+Every vertex is a column root. Columns run out from the WM until they reach background (label 0) or a
 maximum length; what they pass through (cortex, hippocampus, fluid
 mislabelled as cortex) is left to later stages.
+
+## The contact with the cortex
+
+The contact is the part of the surface between a voxel of the WM mask and a
+voxel with the cortex label (42 or 3, `baillarger.labels.CORTEX_LABEL`): an open
+sheet with a border. Each vertex lies on a grid edge from a voxel of the mask to
+a voxel outside it. A triangle is in the contact if, for each of its three
+vertices, the voxel outside has the cortex label. The border is the edges with
+one triangle of the contact.
+
+`desc-contact` holds one number per vertex: the distance in mm, along the edges
+of the contact, to its border. It is NaN at a vertex in no triangle of the
+contact, and infinite on a piece of the contact with no border. So a triangle is
+in the contact exactly if none of its three values is NaN
+(`WhiteSurface.contact_faces`).
+
+The surface itself is not cut: it stays closed, so that every point near it is
+inside or outside the WM. A later stage that moves a surface out from the WM reads
+that side from the surface, and an open sheet has no side past its border.
+
+The sidecar's `Contact` describes the sheet: `CortexLabel`; `Faces`, its
+triangles; `BorderLengthMM`; and `Pieces`, with the same keys as the surface's
+`Pieces`. `genus` is the number of handles of a piece. It is a half-integer where
+a piece meets itself at a single vertex.
 
 ## The GIfTI files
 
@@ -109,6 +137,7 @@ name alone (relative to the `.gii`), with its `ExternalFileOffset` in bytes.
 | `_desc-smoothnormals_white.func.gii` | 1: unit smoothed normals, scanner RAS | float32 | n × 3 | `NIFTI_INTENT_VECTOR` |
 | `_desc-smoothnormlen_white.func.gii` | 1: the normal length \|n̄\|, in [0, 1] | float32 | n (1-D, `Dimensionality="1"`) | `NIFTI_INTENT_NONE` |
 | `_desc-edgekeys_white.func.gii` | 1: edge keys, each an int64 stored as its (low, high) int32 words (GIfTI has no 64-bit integers): read the array as little-endian int64 | int32 | n × 2 | `NIFTI_INTENT_NONE` |
+| `_desc-contact_white.func.gii` | 1: the distance (mm) along the contact with the cortex to its border; NaN off the contact | float32 | n (1-D) | `NIFTI_INTENT_NONE` |
 
 The point set's `CoordinateSystemTransformMatrix` is the identity from
 `NIFTI_XFORM_SCANNER_ANAT` to `NIFTI_XFORM_SCANNER_ANAT`; its metadata are
@@ -197,3 +226,5 @@ so that the file layout stays inside it.
 | `DataSHA256` | object | yes | SHA-256 of each `.dat`, by name |
 | `Antialias` | object | yes | How the field was solved: `Method` (`thin-plate`), `Band`, `Eps`, `Tolerance`, `Iterations`, `Restarts`, `LastChange`, `Converged` |
 | `Device` | string | yes | Where the mesh steps ran (`baillarger.backend`): `numpy` (float64-capable reference, here in float32), `cpu`, `cuda` or `mps` (PyTorch, float32) |
+| `ContactFile` | string | no | Name of the contact's `.func.gii`. Absent in a surface written before it was |
+| `Contact` | object | no | The contact with the cortex label: `CortexLabel`, `Faces`, `BorderLengthMM`, `Pieces` (see The contact with the cortex) |

@@ -1,7 +1,8 @@
 """The WM topology correction of a hemisphere (dseg): the first of the three
 white-surface commands. Run them in this order:
 
-    python -m baillarger.white_dseg ASEG [--edits EDITS] --out DERIVATIVES
+    python -m baillarger.white_dseg ASEG [--edits EDITS] [--uncorrected]
+        --out DERIVATIVES
     python -m baillarger.white_surf DSEG --out DERIVATIVES [--block-cells N]
         [--device DEVICE]
     python -m baillarger.white_overview SURF [--eps MM] [--workers N]
@@ -27,6 +28,12 @@ their .tsv and .json sidecars (docs/formats/wm-dseg.md), and a copy of the
 label edits that it used (desc-wmtopo_edits.tsv). EDITS is the diff of the
 label edits (a .tsv, baillarger.label_edits, docs/formats/label-edits.md): it
 is applied to the input labels before the automatic correction.
+
+With --uncorrected there is no automatic correction: the edits and TO_OUTSIDE
+are applied, and the mask keeps its cavities, handles and small pieces. The
+white surface then has the topology of the labels, and its contact with the
+cortex label (baillarger.white_surf, contact) is the root sheet of the cortical
+analyses.
 """
 
 import argparse
@@ -68,7 +75,12 @@ from baillarger.fix_diff import (
     table_rows,
     write_table,
 )
-from baillarger.handles import kuhn_betti, kuhn_structure, remove_handles
+from baillarger.handles import (
+    HandleRemoval,
+    kuhn_betti,
+    kuhn_structure,
+    remove_handles,
+)
 from baillarger.label_edits import Edits
 from baillarger.label_edits import apply as apply_edits
 from baillarger.labels import CRUMB_MM3 as CRUMB_MM3
@@ -113,6 +125,7 @@ DSEG_SPEC = SidecarSpec(
         Key("SmallPieceVoxels", "integer", True, "voxels of the small pieces"),
         Key("ManualVoxels", "integer", True, "voxels changed by manual edits"),
         Key("Moves", "array of objects", True, "each manual edit and handle move"),
+        Key("Corrected", "boolean", False, "false: no automatic correction ran"),
     ),
 )
 #: docs/formats/wm-dseg.md
@@ -269,6 +282,12 @@ def small_pieces(
     return idx, renum[lab[idx]]
 
 
+def no_pieces() -> tuple[tuple[npt.NDArray[np.intp], ...], npt.NDArray[np.intp]]:
+    """What small_pieces returns for a mask with no small piece."""
+    z = np.zeros(0, np.intp)
+    return (z, z, z), z
+
+
 def relabel_small_pieces(
     labels: npt.NDArray[np.integer[Any]],
     idx: tuple[npt.NDArray[np.intp], ...],
@@ -379,6 +398,8 @@ class WMTopo:
     fix_list: list[Fix] = field(default_factory=list)
     #: input label: count, for the voxels set to OUTSIDE (to_outside)
     to_outside: dict[int, int] = field(default_factory=dict)
+    #: whether the automatic correction ran (wm_topo, correct)
+    corrected: bool = True
 
 
 def groups(ids: npt.ArrayLike, n: int) -> list[Int]:
@@ -392,7 +413,10 @@ def groups(ids: npt.ArrayLike, n: int) -> list[Int]:
 
 
 def wm_topo(
-    aseg: npt.ArrayLike, voxel_mm: npt.ArrayLike, edits: Edits | None = None
+    aseg: npt.ArrayLike,
+    voxel_mm: npt.ArrayLike,
+    edits: Edits | None = None,
+    correct: bool = True,
 ) -> WMTopo:
     """The corrected segmentation of an aseg: the label edits (a diff,
     baillarger.label_edits) applied first, then the labels of
@@ -414,7 +438,11 @@ def wm_topo(
     the edited voxels (each voxel of the diff) last (they are the verified
     mask of remove_handles), and a fix that changes some records how many
     (Fix.overrides). Each 26-connected piece of the edited voxels whose label
-    differs from the input is a fix of the kind manual_edit."""
+    differs from the input is a fix of the kind manual_edit.
+
+    With correct False, only the edits and to_outside are applied: no cavity
+    fill, no small piece removed, no handle move, and no check of the Betti
+    numbers. The fixes are then the manual edits alone."""
     lap = Laps()
     a_in = np.asarray(aseg)
     a0 = a_in
@@ -444,7 +472,7 @@ def wm_topo(
     lap("mask")
     before = kuhn_betti(x)
     lap("Betti before")
-    cav = cavities(x)
+    cav = cavities(x) if correct else np.zeros(x.shape, bool)
     x |= cav
     lap("cavities")
     verified = np.zeros(x.shape, bool)
@@ -456,12 +484,12 @@ def wm_topo(
     labels[cav] = wm_label
     # the small pieces before the handles, from the labels above, layer by
     # layer: a handle fill of another piece can then not touch them
-    small0, piece0 = small_pieces(x, voxel_mm)
+    small0, piece0 = small_pieces(x, voxel_mm) if correct else no_pieces()
     n_small0 = int(piece0.max()) if len(piece0) else 0
     relabel_small_pieces(labels, small0, filled, lo)
     x[small0] = False
     lap("small pieces before")
-    r = remove_handles(x, verified)
+    r = remove_handles(x, verified) if correct else HandleRemoval(x.copy(), [])
     del verified, vq
     obj = r.obj
     lap("handles")
@@ -470,16 +498,16 @@ def wm_topo(
     relabel_cuts(labels, cut, ~obj & ~cut, voxel_mm)
     lap("relabel cuts")
     # the small pieces that the cuts made, from the labels above
-    small1, piece1 = small_pieces(obj, voxel_mm)
+    small1, piece1 = small_pieces(obj, voxel_mm) if correct else no_pieces()
     n_small1 = int(piece1.max()) if len(piece1) else 0
     relabel_small_pieces(labels, small1, filled, lo)
     obj[small1] = False
     lap("small pieces after")
     if not np.array_equal(np.isin(labels, filled), obj):
         raise AssertionError("the corrected labels do not give the corrected mask")
-    after = kuhn_betti(obj)
+    after = kuhn_betti(obj) if correct else before
     lap("Betti after")
-    if after[1] or after[2]:
+    if correct and (after[1] or after[2]):
         # remove_handles fixes each piece with the others as background: a fill
         # of one piece can touch another and make a handle or a cavity
         raise RuntimeError(
@@ -626,6 +654,7 @@ def wm_topo(
         diff,
         fix_list,
         outside,
+        correct,
     )
 
 
@@ -634,13 +663,15 @@ def _write_tsv(path: Path, names: dict[int, str]) -> None:
     path.write_text("index\tname\n" + rows)
 
 
-def write_wm_topo(aseg: Path, out: Path, edits: Path | None = None) -> dict[str, Path]:
+def write_wm_topo(
+    aseg: Path, out: Path, edits: Path | None = None, correct: bool = True
+) -> dict[str, Path]:
     """The dseg command: wm_topo of the aseg at aseg, with the label edits at
     edits (a .tsv diff, docs/formats/label-edits.md) if given, written to the
     BIDS derivatives root out (docs/formats/wm-dseg.md). The output keeps a
     copy of the diff that it used (role "edits"; the empty diff if edits is
-    None). Raises ValueError for a diff on another grid. Returns the paths
-    written, by role."""
+    None). correct: as for wm_topo. Raises ValueError for a diff on another grid.
+    Returns the paths written, by role."""
     img = nib.load(aseg)
     if not isinstance(img, nib.nifti1.Nifti1Image):
         raise ValueError(f"{aseg.name}: not a NIfTI-1 image")
@@ -656,7 +687,7 @@ def write_wm_topo(aseg: Path, out: Path, edits: Path | None = None) -> dict[str,
         e, _, edits_sha = label_edits.read_with_sidecar(
             edits, shape=grid, affine=img.affine, hemisphere=hemisphere(a)
         )
-    t = wm_topo(a, vox, e)
+    t = wm_topo(a, vox, e, correct)
     lap = Laps()
     dataset_description(out)
     p = output_paths(dseg_path(out, ents))
@@ -666,6 +697,8 @@ def write_wm_topo(aseg: Path, out: Path, edits: Path | None = None) -> dict[str,
     inputs = dict(Labels=file_sha256(aseg), Code=f"{prov['Version']}+{prov['Commit']}")
     if edits_sha is not None:
         inputs["Edits"] = edits_sha
+    if not correct:  # another diff than the correction of the same inputs
+        inputs["Correction"] = "none"
     raw = io.BytesIO()
     np.save(raw, t.diff, allow_pickle=False)
     diff_sha = hashlib.sha256(raw.getvalue()).hexdigest()
@@ -702,8 +735,12 @@ def write_wm_topo(aseg: Path, out: Path, edits: Path | None = None) -> dict[str,
             SpecVersion=DSEG_SPEC.version,
             Description="The segmentation with the ventricles, the choroid "
             "plexus and CSF set to outside (ToOutside), and its WM mask "
-            "(FilledLabels) made cavity- and handle-free, without pieces below "
-            f"{CRUMB_MM3:g} mm3.",
+            + (
+                "(FilledLabels) made cavity- and handle-free, without pieces below "
+                f"{CRUMB_MM3:g} mm3."
+                if correct
+                else "(FilledLabels) as labelled, with no automatic correction."
+            ),
             **src,
             Provenance=prov,
             Hemisphere=t.hemi,
@@ -720,6 +757,7 @@ def write_wm_topo(aseg: Path, out: Path, edits: Path | None = None) -> dict[str,
             SmallPieceVoxels=int((t.fixes == 5).sum()),
             ManualVoxels=t.manual_voxels,
             Moves=t.moves,
+            Corrected=t.corrected,
         ),
     )
     write_table(p["table"], table_rows(t.fix_list, t.dseg.shape, img.affine))
@@ -821,9 +859,14 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument(
         "--edits", type=Path, help="the label edits (a .tsv diff, label-edits/1)"
     )
+    ap.add_argument(
+        "--uncorrected",
+        action="store_true",
+        help="apply the edits only: keep the mask's cavities, handles and small pieces",
+    )
     ap.add_argument("--out", required=True, type=Path, help="BIDS derivatives root")
     a = ap.parse_args(argv)
-    for role, path in write_wm_topo(a.aseg, a.out, a.edits).items():
+    for role, path in write_wm_topo(a.aseg, a.out, a.edits, not a.uncorrected).items():
         print(f"{role}: {path}")
 
 

@@ -250,6 +250,27 @@ def test_without_edits_the_command_uses_the_standard_file(
     assert copy.read_bytes() == b"i\tj\tk\tlabel\n"
 
 
+def test_the_uncorrected_command_runs_every_step(tmp_path: Path) -> None:
+    """With a tunnel through the WM and a speck beside it: every step takes the
+    mask as labelled."""
+    inp = sphere(tmp_path / "in" / NAME)
+    img = nib.load(inp)
+    a = np.asarray(img.dataobj).copy()  # type: ignore[attr-defined]
+    a[15:19, 15:19, :] = 0
+    a[1:3, 1:3, 1:3] = 41
+    nib.save(nib.nifti1.Nifti1Image(a, img.affine), inp)  # type: ignore[attr-defined]
+    root = tmp_path / "root"
+    regenerate.main([str(inp), "--uncorrected", "--root", str(root), *BLOCK])
+    dseg = root / ANAT / "sub-T01_ses-S1_desc-wmtopo_dseg.nii.gz"
+    assert np.array_equal(np.asarray(nib.load(dseg).dataobj), a)  # type: ignore[attr-defined]
+    surf = root / ANAT / "sub-T01_ses-S1_hemi-R_white.surf.gii"
+    side = json.loads(
+        surf.with_name(surf.name.replace(".surf.gii", ".json")).read_text()
+    )
+    assert [p["genus"] for p in side["Pieces"]] == [1, 0]
+    assert [p["boundary_loops"] for p in side["Contact"]["Pieces"]] == [2]
+
+
 def test_edits_and_no_edits_exclude_each_other(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         regenerate.main(
