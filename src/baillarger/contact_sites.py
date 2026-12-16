@@ -15,9 +15,11 @@ tunnel of outside medium only gives the contact a hole. A wall belongs to the
 contact if the loop round it runs in the contact. The rim of a wall is where
 that loop runs: for a fill, the wall's voxels next to the mask; for a cut, the
 voxels outside the mask next to the wall. A wall whose rim is all cortex label
-is a handle of the contact.
+is a site. Most such walls take a handle out of the contact; some close a small
+hole in it. Both are defects of the labels for a person to judge, so they are not
+told apart.
 
-The rule is checked: the walls are applied to a copy of the labels, and the
+The list is checked: the walls are applied to a copy of the labels, and the
 handles of the new contact are counted. If some are left, the walls with part of
 their rim in the cortex are added in order, the largest part first, and the
 walls at which the count falls are kept. The search adds 1, 2, 4, ... walls and
@@ -71,7 +73,7 @@ class Wall:
 
 @dataclass(frozen=True)
 class HandleWalls:
-    """The walls that are handles of the contact, the number of the contact's
+    """The walls at the contact (module docstring), the number of the contact's
     handles, and the number left when every wall of walls changes phase."""
 
     walls: list[Wall]
@@ -112,7 +114,7 @@ def contact_handles(labels: Labels, hemi: str) -> int:
 def handle_walls(
     labels: Labels, hemi: str, voxel_mm: npt.ArrayLike, verified: Bool | None = None
 ) -> HandleWalls:
-    """The handles of the contact as walls (module docstring), the fills with
+    """The walls at the contact (module docstring), the fills with
     fewest voxels first, then the cuts. verified: the edited voxels, as for
     remove_handles."""
     m = np.isin(labels, FILLED_LABELS[hemi])

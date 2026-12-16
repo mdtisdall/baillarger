@@ -17,7 +17,7 @@ reads them.
 | Kind | From | In the file |
 |---|---|---|
 | `override` | A fix that changes edited voxels (the fix table's `overrides` is not `n/a`, `wm-dseg-fixes/1`) | yes |
-| `contact-handle` | A handle of the contact with the cortex (The contact's sites) | yes |
+| `contact-handle` | A wall that closes a handle of the WM mask at the contact with the cortex (The contact's sites) | yes |
 | `contact-piece` | A piece of the contact besides the largest | yes |
 | `contact-border` | A border loop of the largest piece of the contact | yes |
 | `misfacing` | Misfacing faces of the surface (below) | yes |
@@ -113,7 +113,8 @@ with only the cortex label on its rim is a site. The walls of the sites are then
 applied to a copy of the labels, and the handles of the new contact are counted.
 If some are left, the walls with part of their rim in the cortex are added in
 order, the largest part first, and those at which the count falls are sites.
-`ContactHandlesLeft` is the count with the walls of all the sites applied: a
+Not every such wall takes a handle out of the contact: some close a small hole in
+it. The table does not say which. `ContactHandlesLeft` is the count with the walls of all the sites applied: a
 number above 0 says that the contact has handles with no site.
 
 **Pieces.** Each connected piece of the contact, besides the one with the
@@ -151,7 +152,7 @@ sites (larger walls first; ties: by fix id). An empty value is `n/a`.
 | `creases` | integer | The crease edges of the site; 0 for `override`, `handle-fix` and `random` |
 | `crease_angle` | number or `n/a` | The largest angle (degrees, 1 decimal) between the normals of a crease's two faces; `n/a` with no crease |
 | `proposal` | string or `n/a` | The proposed choice: `remove-strand` or `fill-gap` (Creases); `n/a` with no crease |
-| `move` | string or `n/a` | `contact-handle`: what closes the handle, `fill` (the wall becomes WM) or `cut` (the wall stops being WM) |
+| `move` | string or `n/a` | `contact-handle`: what closes the mask's handle, `fill` (the wall becomes WM) or `cut` (the wall stops being WM) |
 | `length_mm` | number or `n/a` | `contact-piece`, `contact-border`: the length of the border (mm, 3 decimals) |
 | `area_mm2` | number or `n/a` | `contact-piece`: the area (mm², 3 decimals) |
 | `beyond` | string or `n/a` | `contact-piece`, `contact-border`: the labels on the other side of the border, the commonest first, with commas: the labels outside the mask at the triangles next to it. `n/a` for a closed piece, which has no border |
