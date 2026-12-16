@@ -1,4 +1,4 @@
-# wm-sites: where the white surface folds tightest
+# wm-sites: the places of the white surface to review
 
 SpecVersion `wm-sites/1`. Written by `python -m baillarger.wm_sites SURF [--out DIR]`
 (`baillarger.wm_sites.write_sites`) from a white surface (`white-surf/1`), its
@@ -17,6 +17,9 @@ reads them.
 | Kind | From | In the file |
 |---|---|---|
 | `override` | A fix that changes edited voxels (the fix table's `overrides` is not `n/a`, `wm-dseg-fixes/1`) | yes |
+| `contact-handle` | A handle of the contact with the cortex (The contact's sites) | yes |
+| `contact-piece` | A piece of the contact besides the largest | yes |
+| `contact-border` | A border loop of the largest piece of the contact | yes |
 | `misfacing` | Misfacing faces of the surface (below) | yes |
 | `crease` | Crease edges of the surface (Creases) that no misfacing site takes | yes |
 | `handle-fix` | A handle fix (`handle_cut` or `handle_fill`) with a wall of `MinWallVoxels` or more, that is not an override | yes |
@@ -37,7 +40,8 @@ edits. The reviewer can also pick another choice, paint, or answer `leave`
 (the crease stays).
 
 Without a fix table next to the corrected segmentation (an output older
-than `wm-dseg-fixes/1` with its table), the file has misfacing sites only.
+than `wm-dseg-fixes/1` with its table), the file has no override and no
+handle-fix sites.
 
 ## Files
 
@@ -48,6 +52,7 @@ if given, hemisphere `<h>`:
 |---|---|
 | `sub-<sub>_ses-<ses>_hemi-<h>_desc-wmsites_sites.tsv` | One row per site, in queue order |
 | `sub-<sub>_ses-<ses>_hemi-<h>_desc-wmsites_sites.json` | Sidecar, `wm-sites/1` |
+| `sub-<sub>_ses-<ses>_hemi-<h>_desc-wmsites_walls.npy` | The voxels of the walls of the contact-handle sites: 12-byte records, `index` (int64, the voxel's linear index in C order of the segmentation's grid) and `site` (int32, the site's `rank`). Empty with no such site |
 
 The `sites` suffix is ours (BIDS has none for this), in BIDS's entity order.
 
@@ -90,17 +95,49 @@ that is not the tip, and the preview shows whether it reaches the tip. On
 the first hemisphere, 48 of the 57 proposals changed the tip voxel when run
 at the site's centre.
 
+## The contact's sites
+
+The contact is the part of the white surface between the WM mask and the cortex
+label (`white-surf/1`). On a segmentation without the topology correction
+(`wm-dseg/1`, `Corrected` false) it has the abnormalities of the labels, and
+each is a site (`baillarger.contact_sites`). Nothing changes a label here. A
+corrected segmentation has no such sites.
+
+**Handles.** `baillarger.handles.remove_handles` runs on the mask, and its moves
+are not applied. Each move is a wall: a set of voxels that takes a handle out of
+the mask if they all become WM (`fill`) or all stop being WM (`cut`). Most
+handles of the mask are not handles of the contact: a tunnel of outside medium
+gives the contact a hole. The rim of a wall is the wall's voxels next to the mask
+for a fill, and the voxels outside the mask next to the wall for a cut. A wall
+with only the cortex label on its rim is a site. The walls of the sites are then
+applied to a copy of the labels, and the handles of the new contact are counted.
+If some are left, the walls with part of their rim in the cortex are added in
+order, the largest part first, and those at which the count falls are sites.
+`ContactHandlesLeft` is the count with the walls of all the sites applied: a
+number above 0 says that the contact has handles with no site.
+
+**Pieces.** Each connected piece of the contact, besides the one with the
+largest area, is a site. Pieces that touch at a single vertex are not joined.
+
+**Border loops.** Each loop of the largest piece's border is a site. The long
+ones are the real edge of the cortex; a short one is a hole.
+
+The site of a handle is the voxel of its wall nearest the wall's mean. The site
+of a piece or a loop is its vertex nearest the mean of its vertices, rounded to
+the nearest voxel. Two sites can have the same voxel.
+
 ## The table
 
 Tab-separated, with a header row, one row per site, in queue order: the
-override sites (by fix id), then the misfacing sites (in their order,
+override sites (by fix id), then the contact's sites (the handles, the pieces,
+the border loops), then the misfacing sites (in their order,
 below), then the crease sites (in their order, below), then the handle-fix
 sites (larger walls first; ties: by fix id). An empty value is `n/a`.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `rank` | integer | Place in the queue, from 1. 0 means no rank (a random site) |
-| `kind` | string | `override`, `misfacing`, `crease`, `handle-fix` (in the file) or `random` (see Random sites) |
+| `kind` | string | A kind of Site kinds |
 | `i`, `j`, `k` | integer | The site's centre voxel (0-based) on the segmentation's grid |
 | `faces` | integer | Its misfacing faces (0 for the other kinds) |
 | `tissue` | string | The labels outside the WM mask within `TissueVoxels` (a cube): `grey matter` (cortex: 3 or 42), `fluid` (outside, 0; or a label of `baillarger.labels.TO_OUTSIDE`: 24, 4, 5, 31, 43, 44, 63, which `wm-dseg/1` sets to 0 and only a dseg written before that rule holds; ex vivo they hold outside medium), `mixed` (both) or `other` |
@@ -110,13 +147,24 @@ sites (larger walls first; ties: by fix id). An empty value is `n/a`.
 | `wm_thickness` | number | The largest distance (voxels) from a WM voxel to the nearest voxel outside the mask, within `CoreVoxels` (a cube); 1 for a strand one voxel wide |
 | `gap_width` | number | The same outside the mask; 1 for a gap one voxel wide |
 | `fix` | integer | The fix's id in the fix table, for `override` and `handle-fix`; 0 for the other kinds |
-| `wall` | integer | The fix's wall (the fix table's `wall`); 0 if none |
+| `wall` | integer | The fix's wall (the fix table's `wall`), or the voxels of a `contact-handle` site's wall; 0 if none |
 | `creases` | integer | The crease edges of the site; 0 for `override`, `handle-fix` and `random` |
 | `crease_angle` | number or `n/a` | The largest angle (degrees, 1 decimal) between the normals of a crease's two faces; `n/a` with no crease |
 | `proposal` | string or `n/a` | The proposed choice: `remove-strand` or `fill-gap` (Creases); `n/a` with no crease |
+| `move` | string or `n/a` | `contact-handle`: what closes the handle, `fill` (the wall becomes WM) or `cut` (the wall stops being WM) |
+| `length_mm` | number or `n/a` | `contact-piece`, `contact-border`: the length of the border (mm, 3 decimals) |
+| `area_mm2` | number or `n/a` | `contact-piece`: the area (mm², 3 decimals) |
+| `beyond` | string or `n/a` | `contact-piece`, `contact-border`: the labels on the other side of the border, the commonest first, with commas: the labels outside the mask at the triangles next to it. `n/a` for a closed piece, which has no border |
+
+A table written before the last four columns does not have them;
+`baillarger.wm_sites.read_sites` gives them as `n/a`.
 
 For a fix site, the centre voxel is the fix table's `i`, `j`, `k`. For a
 crease site, it is the tip; its measures are taken there.
+
+The order of the contact's sites: the handles, fills before cuts, then fewer
+voxels first; the pieces, the largest first; the border loops, the shortest
+first. The order is the only use of size and length: no site is left out.
 
 The order of the misfacing sites: by `tissue` (grey matter, mixed, fluid,
 other), then more faces first, then more fixes, then by the centre voxel.
@@ -169,3 +217,6 @@ are `n/a`. The rows are in the order of the draw.
 | `CoreVoxels` | integer | yes | Half-side of the cube in which thickness and gap are read |
 | `MinWallVoxels` | integer | yes | The smallest wall of a `handle-fix` site |
 | `SitesByKind` | object | yes | Rows of the table, by kind |
+| `WallsFile` | string | no | The name of the walls' file, next to the table |
+| `ContactHandles` | integer | no | The handles of the contact, all pieces together. Not there for a corrected segmentation |
+| `ContactHandlesLeft` | integer | no | The handles of the contact when the walls of all the `contact-handle` sites are applied. Not there for a corrected segmentation |
