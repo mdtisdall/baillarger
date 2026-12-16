@@ -37,7 +37,8 @@ append is its step after the write), so the diff's lock is held across both,
 and no other writer writes between them. If the log refuses the answer, the
 diff is written back as it was, under the same lock.
 At an override site, the choice `accept-fix` writes the fix's labels into the
-diff. A scribble is a record of the log only.
+diff, and at a contact-handle site the choice `apply-wall` writes the wall's
+labels. A scribble is a record of the log only.
 
 The paint mode of the review pane (`/review/paint`) writes its strokes into
 the diff in the same way (`baillarger.label_edits.paint`); its labels are

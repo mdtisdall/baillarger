@@ -32,6 +32,11 @@ an override there. In the viewer's review pane, the choice `accept-fix` of an
 override site does this write (`wm-edits/1`). The answer log (`wm-edits/1`)
 is not read.
 
+At a `contact-handle` site, the choice `apply-wall` writes the wall's labels
+into the label edits: the WM label for a fill, and the label of the nearest
+voxel outside the mask for a cut. The reviewer can also pick another choice,
+paint, or answer `leave`.
+
 A site with creases (a `crease` site, or a `misfacing` site that took
 creases) proposes a choice (`proposal`, `wm-choices`): `remove-strand` or
 `fill-gap`. To accept it, the reviewer picks that choice at the site: the

@@ -455,7 +455,9 @@ def test_the_real_choices_through_the_route(files: dict[str, Path]) -> None:
     )
     rv.start(0, None)
     rv.next()
-    for choice, params in [("thicken", dict(radius=1)), ("remove-strand", {})]:
+    cases: list[tuple[str, dict[str, Any]]]
+    cases = [("thicken", dict(radius=1)), ("remove-strand", {})]
+    for choice, params in cases:
         out = rv.preview("5,5,5", choice, params)
         while out["status"] == "running":
             time.sleep(0.1)

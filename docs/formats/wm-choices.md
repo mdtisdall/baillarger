@@ -17,7 +17,8 @@ document has no sidecar: the functions write no file.
 | `leave` | `leave` | Nothing. The answer records that the site was examined |
 
 `manual-paint` is not a function here. Its voxels and labels are the
-strokes of the review pane's paint mode (`baillarger.viewer.review`).
+strokes of the review pane's paint mode (`baillarger.viewer.review`). Nor are
+`accept-fix` and `apply-wall`, whose voxels come from files (`wm-edits/1`).
 
 `CHOICES` maps each name to its function. `run(name, labels, site, hemi,
 radius=, reach=)` calls the function and puts the name in the result.
@@ -101,7 +102,7 @@ slices of that cube, cut by the volume's edges.
 
 ## The preview
 
-    preview(labels, site, hemi, answer, *, voxel_mm, radius=1, reach=4, halo_mm=1.0) -> Preview
+    preview(labels, site, hemi, answer, *, voxel_mm, radius=1, reach=4, halo_mm=1.0, correct=True) -> Preview
 
 `answer` is the name of a choice (a key of `CHOICES`), or a `Change` (for
 example a manual paint, in the coordinates of `labels`). The preview makes
@@ -124,6 +125,11 @@ handle moves are 1 to 2 voxels (plan §3c, step 2), and an answer can make
 or remove a handle only through the voxels that it changes. A halo of 1 mm
 (about 6 voxels) holds a loop of WM round such a handle that is up to about
 2 mm across.
+
+With `correct` False, there is no correction: `correction` is empty, and
+`overrides` and `cut_by_box` are false. The review pane uses it for a
+segmentation made without the topology correction (`wm-dseg/1`, `Corrected`
+false), whose next version is made without it too.
 
 What the preview cannot show: the correction sees only the box. Outside
 the box, the mask is background. A handle whose loop leaves the box is not

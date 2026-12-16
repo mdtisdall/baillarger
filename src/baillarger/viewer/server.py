@@ -45,13 +45,15 @@ Requests:
   /review/surface-preview, GET /review/surface-preview/mesh and
   /review/surface-preview/cut (the working field's surface preview).
 - Surface outlines (baillarger.viewer.outlines):
-  /outline?axis=&mm=&box= (float32 segment ends, world mm).
+  /outline?axis=&mm=&box= (float32 segment ends, world mm; the segments of the
+  contact with the cortex label first, X-Contact-Segments of them).
 - Σ by step (baillarger.viewer.sigma_steps; with --sigma-dir): /sigma/steps (the
   steps found in the directory), /sigma/outline?step=&axis=&mm=&box= (as /outline,
   for one step's surface).
 - The columns pane (baillarger.viewer.columns.route): /columns/meta,
   /columns?v=&radius=..., /columns/profiles?..., /columns/<key>.tck.
-- Per-vertex scalar maps (baillarger.viewer.overlay; with --overlay): /overlay/meta,
+- Per-vertex scalar maps (baillarger.viewer.overlay; the surface's contact file, and
+  --overlay): /overlay/meta,
   /overlay/<file>/<map>?agg=max|min (float32 on the overview vertices),
   /overlay/<file>/<map>/sites?n=&spacing=&order=, /overlay/at?v=1,2,3.
 - POST /state {from, patch}: merge patch into the state; every page gets
@@ -184,9 +186,17 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         pass
 
-    def send(self, body: bytes, ctype: str, code: int = 200) -> None:
+    def send(
+        self,
+        body: bytes,
+        ctype: str,
+        code: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()

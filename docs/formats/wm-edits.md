@@ -24,7 +24,11 @@ There are two kinds of answer:
 
 - **A site answer** is a choice at a site that the review showed
   (`docs/formats/wm-choices.md`): `remove-strand`, `thicken`, `fill-gap`,
-  `widen-gap`, `leave`, `manual-paint` or `accept-fix`. `accept-fix` is a
+  `widen-gap`, `leave`, `manual-paint`, `accept-fix` or `apply-wall`.
+  `apply-wall` is a choice of a contact-handle site (`wm-sites/1`): its voxels
+  are the site's wall (the walls file), its labels the WM label for a fill and
+  the label of the nearest voxel outside the WM mask for a cut, and its
+  `Params` are `{"Move": "fill"}` or `{"Move": "cut"}`. `accept-fix` is a
   choice of an override site (`wm-sites/1`): its voxels and labels are the
   site's fix's in the fix diff (`wm-dseg-fixes/1`), and its `Params` are
   `{"Fix": <the fix's id>}`. `manual-paint`'s voxels are the strokes of the

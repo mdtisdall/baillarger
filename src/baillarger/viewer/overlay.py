@@ -1,5 +1,7 @@
 """Per-vertex scalar maps on the viewer's overview mesh (GET /overlay/...).
 
+The maps are the white surface's own contact file (the distance to the border of its
+contact with the cortex label, NaN off the contact) and the files that the user gives.
 The user gives GIFTI files (.func.gii / .shape.gii) of scalar maps on the white
 surface: each data array is one map, one value per TRUE vertex of the surface
 (13.8 M for a whole hemisphere). The viewer draws the decimated overview mesh,
@@ -370,7 +372,15 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
 
 
 def for_white(a: argparse.Namespace, white: Any) -> Overlays | None:
-    """The overlays of --white mode, if --overlay is given."""
-    if not a.overlay:
+    """The overlays of --white mode: the files of --overlay, and the surface's
+    contact with the cortex label (white-surf/1, ContactFile) if it has one. None
+    if there is no file."""
+    paths = list(a.overlay or [])
+    name = white.W.sidecar.get("ContactFile")
+    if name is not None:
+        contact = Path(white.surf).with_name(name)
+        if contact.resolve() not in [Path(p).resolve() for p in paths]:
+            paths.append(contact)
+    if not paths:
         return None
-    return Overlays(a.overlay, white.ov, white.pts, len(white.W.v))
+    return Overlays(paths, white.ov, white.pts, len(white.W.v))

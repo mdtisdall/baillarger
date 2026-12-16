@@ -17,7 +17,11 @@ The state (State):
   copy of the edits that it used (the stored field is the dseg's).
 - blocks: each mesh block (of the surface's BlockCells) that a solve re-marched,
   its mesh, and the revision at which it last changed. A block with no faces has no
-  surface now.
+  surface now. Each vertex says whether it is at the cortex label (the voxel
+  outside the mask at its grid edge has that label, in the dseg's labels with the
+  overlay), so the page shows the contact (white_surf.contact) of the new blocks. A
+  change of labels that moves no voxel into or out of the mask re-marches no block,
+  so the contact there stays as it was until the regeneration.
 - revision: the number of solves written in.
 
 A change of the label edits from `before` to `after` (SurfacePreview.change) takes
@@ -62,6 +66,7 @@ from baillarger import antialias as AA
 from baillarger import label_edits
 from baillarger.backend import Device
 from baillarger.blocks import PatchedSource, Source
+from baillarger.mesh import edge_points
 from baillarger.white_surf import remarch
 
 type Arr = npt.NDArray[Any]
@@ -80,11 +85,19 @@ class Stopped(Exception):
 @dataclass(frozen=True)
 class BlockMesh:
     """The mesh of one block after a solve: v (float32, voxel coordinates of the
-    grid), f (int32, into v), and the revision at which it changed."""
+    grid), f (int32, into v), the revision at which it changed, and which vertices
+    are at the cortex label (the contact's faces have three such vertices)."""
 
     v: npt.NDArray[np.float32]
     f: npt.NDArray[np.int32]
     revision: int
+    cortex: npt.NDArray[np.bool_]
+
+    @property
+    def contact(self) -> npt.NDArray[np.bool_]:
+        """Which faces are in the contact with the cortex label."""
+        out: npt.NDArray[np.bool_] = self.cortex[self.f].all(axis=1)
+        return out
 
 
 @dataclass(frozen=True)
@@ -215,7 +228,8 @@ class SurfacePreview:
     field on the whole grid (white_surf.read_field); cells: the surface's
     BlockCells; filled: its FilledLabels; labels: the dseg's labels (the whole
     grid); start: the edits that the stored field follows (the dseg's copy of the
-    edits); device: where the solves and the marches run."""
+    edits); device: where the solves and the marches run; cortex: the cortex label of
+    the hemisphere."""
 
     def __init__(
         self,
@@ -225,7 +239,9 @@ class SurfacePreview:
         labels: Callable[[], Arr],
         start: label_edits.Edits,
         device: Device,
+        cortex: int,
     ) -> None:
+        self.cortex = int(cortex)
         self.cells = int(cells)
         self.filled = [int(x) for x in filled]
         self.labels = labels
@@ -237,6 +253,20 @@ class SurfacePreview:
 
     def mask(self, overlay: label_edits.Edits) -> WorkingMask:
         return WorkingMask(self.labels(), overlay, self.filled)
+
+    def at_cortex(self, key: Arr, overlay: label_edits.Edits) -> npt.NDArray[np.bool_]:
+        """Which vertices (their grid-edge keys) have an end with the cortex label
+        in the dseg's labels with the overlay."""
+        out = np.zeros(len(key), bool)
+        for q in edge_points(key, self.shape):
+            lab = np.asarray(self.labels()[tuple(q.T)], np.int64)
+            if len(overlay.index):
+                idx = np.ravel_multi_index(tuple(q.T), self.shape)
+                at = np.searchsorted(overlay.index, idx)
+                at = np.minimum(at, len(overlay.index) - 1)
+                lab = np.where(overlay.index[at] == idx, overlay.label[at], lab)
+            out |= lab == self.cortex
+        return out
 
     def change(
         self,
@@ -300,17 +330,20 @@ class SurfacePreview:
             tuple(int(x) for x in o // self.cells): k
             for k, o in enumerate(r.mesh.origin)
         }
+        cortex = self.at_cortex(r.mesh.vertex_key, overlay)
         for b in ids:
             k = made.get(b)
             if k is None:  # no surface in this block now
                 v = np.zeros((0, 3), np.float32)
                 f = np.zeros((0, 3), np.int32)
+                on = np.zeros(0, bool)
             else:
                 ff = r.f[r.mesh.face_start[k] : r.mesh.face_stop[k]]
                 u, inv = np.unique(ff, return_inverse=True)
                 v = np.ascontiguousarray(r.v[u], np.float32)
                 f = inv.reshape(-1, 3).astype(np.int32)
-            st.blocks[b] = BlockMesh(v, f, st.revision)
+                on = cortex[u]
+            st.blocks[b] = BlockMesh(v, f, st.revision, on)
         return Solved(
             local.box,
             local.radius,
@@ -335,12 +368,15 @@ def block_payload(
     blocks: Sequence[tuple[BlockId, BlockMesh, int]],
 ) -> tuple[list[list[int]], dict[str, Arr]]:
     """The blocks (id, mesh, kind) as rows [i, j, k, nv, nf, kind] and the arrays
-    v (float32 (N, 3), voxel coordinates of the grid) and f (int32 (M, 3), each
-    block's faces into its own vertices), block after block."""
+    v (float32 (N, 3), voxel coordinates of the grid), f (int32 (M, 3), each
+    block's faces into its own vertices) and c (uint8 (N,), 1 at a vertex at the
+    cortex label), block after block."""
     rows = [[*b, len(m.v), len(m.f), kind] for b, m, kind in blocks]
     v = [m.v for _, m, _ in blocks]
     f = [m.f for _, m, _ in blocks]
+    c = [m.cortex for _, m, _ in blocks]
     return rows, dict(
         v=np.concatenate(v) if v else np.zeros((0, 3), np.float32),
         f=np.concatenate(f) if f else np.zeros((0, 3), np.int32),
+        c=(np.concatenate(c) if c else np.zeros(0, bool)).astype(np.uint8),
     )

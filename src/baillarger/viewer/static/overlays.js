@@ -19,7 +19,9 @@
 // Surface outlines. Per tile, GET /outline?axis=&mm=&box= gives the segments where the true mesh crosses the tile's plane,
 // in world mm (float32, end a then end b). The box is the tile's view widened by half a view on each side and snapped to a
 // grid of half a view, so small pans reuse the cache. The server cuts the overview mesh above its face limit and says so
-// (X-Outline-Source: overview); the tile's text line then says "outline: overview".
+// (X-Outline-Source: overview); the tile's text line then says "outline: overview". On a surface with its contact with the
+// cortex label, the contact's segments come first (X-Contact-Segments of them) and are drawn in full; the rest of the closed
+// surface is drawn faint.
 const ATLAS_BYTES = 64 * 2 ** 20, BATCH = 64, INFLIGHT = 3, OUTLINE_CACHE = 48, OUTLINE_WAIT_MS = 60;
 const LFS = sampler => `#version 300 es
 precision highp float; precision highp int; precision highp usampler3D; precision highp ${sampler};
@@ -177,13 +179,15 @@ class Layer {   // one label volume on the brick pane
   }
 }
 
-const OVL = window.OVL = { api: null, vols: [], layers: new Map(), show: [], alpha: 0.5, edge: false, outlines: true,
+const OVL = window.OVL = { contact: false, api: null, vols: [], layers: new Map(), show: [], alpha: 0.5, edge: false, outlines: true,
                            ocache: new Map(), otimer: 0, cursor: null, ostat: new Map(),
                            sigma: { steps: [], step: null, on: true, cache: new Map(), follow: true } };
 // the lines on the slices, for the key: name, colour (CSS), and whether it is drawn now
-const OUTLINE_COL = "rgb(255, 210, 63)", SIGMA_COL = "rgb(64, 224, 255)";
+const OFF_ALPHA = 0.4, OUTLINE_COL = "rgb(255, 210, 63)", SIGMA_COL = "rgb(64, 224, 255)";
 OVL.lines = [
-  { name: "white surface", css: OUTLINE_COL, shown: () => OVL.outlines },
+  { name: "white surface", css: OUTLINE_COL, shown: () => OVL.outlines && !OVL.contact },
+  { name: "cortex contact", css: OUTLINE_COL, shown: () => OVL.outlines && OVL.contact },
+  { name: "white surface off the contact", css: `rgba(255, 210, 63, ${OFF_ALPHA})`, shown: () => OVL.outlines && OVL.contact },
   { name: "Σ", css: SIGMA_COL, shown: () => OVL.sigma.on && OVL.sigma.step !== null },
 ];
 const CHOICES = { none: [], wm: ["wm", "fixes"], labels: ["labels"], fixes: ["fixes"], both: ["labels", "fixes"] };
@@ -258,6 +262,8 @@ async function oload(t, k) {
     const r = await fetch(`/outline?axis=${t.n}&mm=${k.mm}&box=${[...k.lo, ...k.hi].join(",")}`);
     if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
     c.seg = new Float32Array(await r.arrayBuffer()); c.source = r.headers.get("X-Outline-Source"); c.faces = Number(r.headers.get("X-Faces-Read"));
+    c.contact = contactCount(r);
+    if (!OVL.contact && r.headers.get("X-Contact-Segments") !== null) { OVL.contact = true; key(); }
   } catch (e) { OVL.ocache.delete(k.key); OVL.api.log(`outline: ${e.message}`); return; }
   c.pending = false; OVL.api.draw();
 }
@@ -272,14 +278,25 @@ function odraw(g, t) {   // the segments of the tile's plane: the newest loaded 
   const mm = OVL.api.cross[t.n]; let c = t.okey && OVL.ocache.get(t.okey);
   if (!c || !c.seg) { c = null; for (const [k, v] of OVL.ocache) if (v.seg && k.startsWith(`${t.n}|${mm.toFixed(4)}|`)) c = v; }
   OVL.ostat.set(t.name, c ? c.source : ""); if (!c) return;
-  const s = c.seg, w2px = OVL.api.w2px; g.beginPath();
-  const a = [0, 0, 0], b = [0, 0, 0];
-  for (let i = 0; i < s.length; i += 6) {
-    a[0] = s[i]; a[1] = s[i + 1]; a[2] = s[i + 2]; b[0] = s[i + 3]; b[1] = s[i + 4]; b[2] = s[i + 5];
-    const p = w2px(t, a), q = w2px(t, b); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]);
-  }
-  OVL.api.lineStroke(g, OUTLINE_COL, 1.25, c.source === "overview" ? { alpha: 0.75, dash: [4, 3] } : { alpha: 0.95 });
+  const over = c.source === "overview";
+  contactLines(g, t, c.seg, c.contact, OUTLINE_COL, 1.25, over ? { alpha: 0.75, dash: [4, 3] } : { alpha: 0.95 });
 }
+// the segments on a tile: the first `contact` of them (the contact with the cortex label) with opts, the rest faint
+function contactLines(g, t, s, contact, colour, width, opts) {
+  const w2px = OVL.api.w2px, a = [0, 0, 0], b = [0, 0, 0], cut = Math.min(6 * contact, s.length);
+  for (const [i0, i1, o] of [[cut, s.length, { ...opts, alpha: OFF_ALPHA * (opts.alpha ?? 1) }], [0, cut, opts]]) {
+    if (i1 <= i0) continue;
+    g.beginPath();
+    for (let i = i0; i < i1; i += 6) {
+      a[0] = s[i]; a[1] = s[i + 1]; a[2] = s[i + 2]; b[0] = s[i + 3]; b[1] = s[i + 4]; b[2] = s[i + 5];
+      const p = w2px(t, a), q = w2px(t, b); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]);
+    }
+    OVL.api.lineStroke(g, colour, width, o);
+  }
+}
+// the number of the contact's segments of an answer; Infinity: the surface has no contact, so every segment is drawn in full
+const contactCount = r => { const n = r.headers.get("X-Contact-Segments"); return n === null ? Infinity : Number(n); };
+OVL.contactLines = contactLines; OVL.contactCount = contactCount;
 
 // ------------------------------------------------------------------ Σ by step (viewer.sigma_steps)
 // /sigma/steps lists the steps of a run's Σ (a directory given with --sigma-dir; none: no control). The slider picks

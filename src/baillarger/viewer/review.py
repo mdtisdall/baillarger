@@ -30,14 +30,21 @@ until it is answered, so that its kind does not change how the reviewer looks
 
 Routes (Review.get, Review.post), JSON:
 - GET /review/queue: the session's sites (or the ranked sites before a
-  session), each {id, kind, rank, score, state}; the session; the label
+  session), each {id, kind, rank, score, size, state}; the session; the label
   classes of a scribble; the grid's affine; the log's path; editing and
-  edits (Editing, below); regenerate_command and regenerate_off
-  (Regenerate, below); outputs_changed (Outputs replaced, below).
+  edits (Editing, below); corrected (No correction, below);
+  regenerate_command and regenerate_off (Regenerate, below);
+  outputs_changed (Outputs replaced, below). size: a contact site's size as
+  text (the wall's voxels, the piece's area or the loop's length), or null.
 - POST /review/session {random_share, seed} or {resume: true}.
 - GET /review/next[?site=i,j,k]: the next site not shown (or the site named);
   the log records it as shown. {site: {id, kind, rank, voxel, mm,
-  proposal}} or {site: null} when the session has no site left. proposal is
+  proposal, move, wall, length_mm, area_mm2, beyond}} or {site: null} when the
+  session has no site left. wall: the wall's voxels [[i, j, k], ...] of a
+  contact-handle site, and move: fill or cut (apply-wall, below). length_mm,
+  area_mm2 and beyond (the names of the labels past the border): the columns
+  of a contact-piece or a contact-border site. null where the site's kind has
+  none, and for a random site. proposal is
   the site's proposed choice (wm-sites/1, a site with creases), or null
   (none, or a random site).
 - POST /review/skip {site}.
@@ -59,8 +66,8 @@ Routes (Review.get, Review.post), JSON:
   key that runs gets {status: "running", job}. A worker that ends without a
   result (the memory cap killed it) fails its job. The worker is a daemon
   process: it stops when the viewer ends (and at Review.close). The preview
-  of accept-fix, and of a manual-paint with no voxel to change, is computed
-  in the request.
+  of accept-fix, of apply-wall, and of a manual-paint with no voxel to change,
+  is computed in the request.
 - POST /review/answer {site, choice, params, reviewer_seconds}: the choice's
   voxels and labels at the site, written into the label edits
   (label_edits.paint: only the voxels whose label changes from the label
@@ -89,19 +96,20 @@ Routes (Review.get, Review.post), JSON:
   as binary (baillarger.viewer.columns.encode): the header {revision,
   cells, blocks: [[i, j, k, nv, nf, kind], ...]} (kind 0: working, 1:
   preview), then the float32 vertices (voxels) and the int32 faces of
-  each block, one after another.
+  each block, and a byte for each vertex (1: at the cortex label; the
+  contact's faces have three such vertices), one after another.
 - GET /review/surface-preview/cut?job=&axis=&mm=: the plane cut of the
   shown blocks (viewer.outlines.plane_cut; the same float32 segment ends,
-  world mm, as /outline).
+  world mm, and the same header X-Contact-Segments, as /outline).
 - POST /review/editing {on: true | false}: editing on or off for this
   viewer run (Editing, below). {editing, edits}, or {error} if the dseg has
   no copy of the edits that it can read.
 
 Outputs replaced. At start, the review records the identity (os.stat:
-device, inode, mtime) of the dseg, the queue, the dseg's fix diff and the
-dseg's copy of the edits. If one of them changes while the viewer runs (the
-regenerate command replaced the outputs), a paint, an answer, an accept-fix,
-an undo and /review/pending are refused with an error that says to restart
+device, inode, mtime) of the dseg, the queue and its walls file, the dseg's
+fix diff and the dseg's copy of the edits. If one of them changes while the
+viewer runs (the regenerate command replaced the outputs), a paint, an
+answer, an undo and /review/pending are refused with an error that says to restart
 the viewer, and nothing is written: the review's labels, its queue and the
 fix ids of its rows are those of the old outputs. The check is made under
 the edits' file lock, before each write into the edits. /review/queue gives
@@ -116,7 +124,8 @@ input labels, ROOT the derivatives root of the dseg (which must be the dseg
 that the command writes), no --edits when the edits file is the standard
 one (label_edits.standard_path), --edits EDITS for another file with
 edits, and --no-edits for another file that is not there yet (the viewer's
-edits are then empty). If the dseg is not in a derivatives root,
+edits are then empty), and --uncorrected for a dseg that was made with it
+(No correction, below). If the dseg is not in a derivatives root,
 regenerate_command is null and regenerate_off says why.
 
 Editing (Part 7). The review writes into the label edits only while editing
@@ -155,6 +164,19 @@ voxels and labels are those of the site's fix (the row's fix id) in the dseg's
 fix diff (desc-wmtopofixes_diff.npy, baillarger.fix_diff). Written into the
 edits, the fix's labels are edits, so the next dseg has no override there.
 Its preview gives the fix's voxels and no correction.
+
+apply-wall (APPLY) is a choice of a contact-handle site only: the move of the
+topology correction that closes the handle, which the dseg did not apply. Its
+voxels are the site's wall (wm-sites/1, the walls file: wm_sites.read_walls).
+A fill writes the WM label; a cut writes the label of the nearest voxel
+outside the WM mask, as the correction does (white_dseg.relabel_cuts). Its
+preview gives those voxels and no correction, and its Params are
+{"Move": "fill" or "cut"}.
+
+No correction. A dseg whose sidecar has Corrected false (wm-dseg/1) was made
+without the topology correction, and the next one will be too: the
+regenerate command has --uncorrected, the previews of the choices and of the
+strokes have no correction, and the surface preview has none.
 
 Paint. The strokes of the paint mode, each a label of the menu (menu: outside,
 WM and cortex of the hemisphere, and "input", the eraser:
@@ -307,7 +329,7 @@ from baillarger.labels import CORTEX_LABEL, LUT_NAMES, WM_LABEL
 from baillarger.viewer import surface_preview as SP
 from baillarger.viewer.jobs import Jobs
 from baillarger.wm_edits import EditLog, read_log
-from baillarger.wm_sites import read_random_sites, read_sites
+from baillarger.wm_sites import read_random_sites, read_sites, read_walls
 
 type Arr = npt.NDArray[Any]
 type Site = tuple[int, int, int]
@@ -318,6 +340,8 @@ MANUAL = "manual-paint"
 ERASER = "input"
 #: the choice of an override site that writes its fix's labels into the edits
 ACCEPT = "accept-fix"
+#: the choice of a contact-handle site that writes its wall into the edits
+APPLY = "apply-wall"
 #: seconds a preview request waits before it answers as a job
 WAIT_S = 1.5
 #: the finished previews that the review keeps for polling (jobs.Jobs)
@@ -400,6 +424,23 @@ def _strokes_json(strokes: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         dict(label=st.get("label"), voxels=[[int(c) for c in v] for v in st["voxels"]])
         for st in strokes
     ]
+
+
+def _size(r: dict[str, Any]) -> str | None:
+    """The size of a contact site for the queue's list, or None."""
+    if r["kind"] == "contact-handle":
+        return f"{r['wall']} vox"
+    if r["kind"] == "contact-piece":
+        return f"{r['area_mm2']:.2f} mm²"
+    if r["kind"] == "contact-border":
+        return f"{r['length_mm']:.1f} mm"
+    return None
+
+
+def _names(beyond: str) -> list[str]:
+    """The names of the labels of the column beyond (wm-sites/1)."""
+    names = {**LUT_NAMES, 0: "outside"}
+    return [names.get(int(x), x) for x in beyond.split(",")]
 
 
 def parse_site(x: Any) -> Site:
@@ -536,11 +577,17 @@ class WmChoices:
     larger each way than the box that preview reads (support(radius, reach)
     and the halo), so preview's cut_by_box sees the faces of its own box.
     The preview of manual-paint takes its voxels as a change (grid voxels,
-    inside the box), given to preview as a wm_choices.Change."""
+    inside the box), given to preview as a wm_choices.Change. correct False:
+    the previews have no correction (module docstring, No correction)."""
 
     def __init__(
-        self, hemi: str, voxel_mm: npt.ArrayLike, halo_mm: float = 1.0
+        self,
+        hemi: str,
+        voxel_mm: npt.ArrayLike,
+        halo_mm: float = 1.0,
+        correct: bool = True,
     ) -> None:
+        self.correct = bool(correct)
         self.hemi = hemi
         self.voxel_mm = np.asarray(voxel_mm, np.float64)
         self.halo_mm = float(halo_mm)
@@ -588,6 +635,7 @@ class WmChoices:
             what,
             voxel_mm=self.voxel_mm,
             halo_mm=self.halo_mm,
+            correct=self.correct,
             **params,
         )
         return Preview(
@@ -723,11 +771,17 @@ class Review:
                 self._outputs[self.field_path] = identity(self.field_path)
         self.device = device
         self.rows: list[dict[str, Any]] = []
+        #: the walls of the contact-handle sites (module docstring, apply-wall)
+        self._walls: Arr = np.zeros(0)
         self.log_path: Path | None = None
         self._log: EditLog | None = None
         if sites is not None and log is not None:
             self.rows, self.side = read_sites(sites)
             self.hemi = str(self.side["Hemisphere"])
+            self._walls = read_walls(Path(sites))
+            if "WallsFile" in self.side:
+                wp = Path(sites).with_name(self.side["WallsFile"])
+                self._outputs[wp] = identity(wp)
             self.queue_sha = file_sha256(sites)
             self.log_path = Path(log)
             if not self.log_path.exists():
@@ -735,6 +789,12 @@ class Review:
             self._log = EditLog(self.log_path)
         else:
             self.hemi = str(white_dseg.dseg_sidecar(Path(dseg))["Hemisphere"])
+        #: whether the topology correction made the dseg (module docstring, No
+        #: correction); a dseg with no sidecar is taken as corrected
+        self.corrected = True
+        if sidecar_path(Path(dseg)).exists():
+            side = white_dseg.dseg_sidecar(Path(dseg))
+            self.corrected = bool(side.get("Corrected", True))
         self.labels, self.random = labels, random
         self.affine = np.asarray(affine, np.float64)
         self.shape = tuple(int(n) for n in nib.nifti1.load(dseg).shape[:3])
@@ -754,7 +814,9 @@ class Review:
         self._inputs_src: blocks.NiftiSource | None = None
         self._fix_rows: Arr | None = None
         voxel_mm = np.linalg.norm(self.affine[:3, :3], axis=0)
-        self.choices: Choices = choices or WmChoices(self.hemi, voxel_mm)
+        self.choices: Choices = choices or WmChoices(
+            self.hemi, voxel_mm, correct=self.corrected
+        )
         self.dseg = Path(dseg)
         self.lock = threading.Lock()  # every write, and the session
         self.session: int | None = None
@@ -912,6 +974,7 @@ class Review:
             kind=None if hide else r["kind"],
             rank=None if rnd else r["rank"],
             score=r.get("score"),
+            size=None if rnd else _size(r),
             state=state,
         )
 
@@ -940,6 +1003,7 @@ class Review:
             regenerate_off=off,
             outputs_changed=self._changed_outputs(),
             hemisphere=self.hemi,
+            corrected=self.corrected,
             paint_only=self.paint_only,
             undo_depth=len(self.undo),
             grow=self.grow_off() is None,
@@ -968,6 +1032,8 @@ class Review:
             self.log.shown(s, c, r["kind"], r["rank"], r.get("score"))
         mm = (self.affine @ np.r_[np.asarray(c, float), 1.0])[:3]
         rnd = r["how"] == "random"
+        handle = not rnd and r["kind"] == "contact-handle"
+        beyond = None if rnd else r.get("beyond")
         return dict(
             site=dict(
                 id=site_id(c),
@@ -976,6 +1042,11 @@ class Review:
                 voxel=list(c),
                 mm=[float(x) for x in mm],
                 proposal=None if rnd else r.get("proposal"),
+                move=r["move"] if handle else None,
+                wall=self._wall_voxels(r).tolist() if handle else None,
+                length_mm=None if rnd else r.get("length_mm"),
+                area_mm2=None if rnd else r.get("area_mm2"),
+                beyond=None if not beyond else _names(beyond),
             )
         )
 
@@ -1406,6 +1477,43 @@ class Review:
         v = np.stack(np.unravel_index(idx, self.shape), 1).astype(np.int64)
         return fid, v, new
 
+    def _wall_voxels(self, r: dict[str, Any]) -> Arr:
+        """The voxels (N, 3) of the wall of a contact-handle site's row."""
+        w = self._walls
+        idx = w["index"][w["site"] == r["rank"]] if len(w) else np.zeros(0, np.int64)
+        v = np.stack(np.unravel_index(np.sort(idx), self.shape), 1)
+        return v.astype(np.int64)
+
+    def _wall(self, site: Site) -> tuple[str, Arr, Arr]:
+        """The wall of the contact-handle site as an answer (module docstring,
+        apply-wall): its move, its voxels (N, 3) and their labels. Raises
+        ValueError for a site that is not a contact-handle site."""
+        r = self._find(site)
+        if r["kind"] != "contact-handle" or r["how"] != "ranked":
+            raise ValueError(
+                f"{APPLY}: the site {site_id(site)} is not a contact-handle site"
+            )
+        self._check_outputs()  # the walls are those of the labels at start
+        v = self._wall_voxels(r)
+        if not len(v):
+            raise ValueError(f"{APPLY}: the site {site_id(site)} has no wall")
+        if r["move"] == "fill":
+            return "fill", v, np.full(len(v), WM_LABEL[self.hemi], np.int64)
+        # a box that holds the nearest voxel outside the mask of each wall voxel:
+        # one of them touches the wall, so none is farther than the diagonal
+        vox = np.linalg.norm(self.affine[:3, :3], axis=0)
+        ext = v.max(0) - v.min(0) + 2
+        m = int(np.ceil(np.linalg.norm(ext * vox) / vox.min())) + 1
+        lo = np.maximum(v.min(0) - m, 0)
+        hi = np.minimum(v.max(0) + m + 1, self.shape)
+        box = np.array(self.labels()[tuple(map(slice, lo, hi))], np.int64)
+        at = tuple((v - lo).T)
+        cut = np.zeros(box.shape, bool)
+        cut[at] = True
+        donor = ~np.isin(box, white_dseg.FILLED_LABELS[self.hemi]) & ~cut
+        white_dseg.relabel_cuts(box, cut, donor, vox)
+        return "cut", v, box[at]
+
     # -------------------------------------------------------------- pending
     def _dseg_edits(self) -> label_edits.Edits:
         """The dseg's copy of the edits that it used, read once (the outputs
@@ -1490,14 +1598,14 @@ class Review:
     def _preview(
         self, site: Site, choice: str, params: dict[str, Any]
     ) -> dict[str, Any]:
-        """The preview of accept-fix, or of a manual-paint with no voxel to
-        change, computed here."""
+        """The preview of accept-fix, of apply-wall, or of a manual-paint with
+        no voxel to change, computed here."""
         t0 = time.perf_counter()
         none = np.zeros((0, 3), np.int64)
         if choice == MANUAL:
             p = Preview(none, none, False)
         else:
-            _, v, _ = self._fix(site)
+            _, v, _ = self._fix(site) if choice == ACCEPT else self._wall(site)
             p = Preview(v, none, False)
         return _preview_dict(p, t0)
 
@@ -1620,7 +1728,7 @@ class Review:
             change = self._strokes_change(c, strokes)
             if not len(change.voxels):
                 return self._preview(c, choice, params)
-        elif choice == ACCEPT:
+        elif choice in (ACCEPT, APPLY):
             return self._preview(c, choice, params)
         key = self.preview_key(c, choice, params, change)
         with self._plock:
@@ -1695,6 +1803,9 @@ class Review:
         elif choice == ACCEPT:
             fid, v, lab = self._fix(c)
             a = Answer(v, lab, {"Fix": fid})
+        elif choice == APPLY:
+            move, v, lab = self._wall(c)
+            a = Answer(v, lab, {"Move": move})
         else:
             box, lo = self.window(c, params)
             a = self.choices.answer(box, lo, c, choice, params)
@@ -1743,7 +1854,8 @@ class Review:
     # -------------------------------------------------------------- regenerate
     def regenerate_argv(self) -> list[str]:
         """The regenerate command with its arguments (module docstring,
-        Regenerate): no --edits for the standard edits file, --edits for
+        Regenerate): --uncorrected for a dseg made with it, no --edits for
+        the standard edits file, --edits for
         another file with edits, --no-edits for another file that is not
         there. Raises ValueError if the dseg is not the one that the command
         writes in the dseg's derivatives root."""
@@ -1758,6 +1870,8 @@ class Review:
                 f"{inp.name} in a derivatives root"
             )
         argv = [*self.regenerate_command, str(inp), "--root", str(root)]
+        if not self.corrected:
+            argv.append("--uncorrected")
         edits = self.edits.resolve()
         try:
             standard: Path | None = label_edits.standard_path(inp, self.hemi)
@@ -1806,6 +1920,7 @@ class Review:
                 self.labels,
                 start,
                 backend.device(self.device),
+                CORTEX_LABEL[self.hemi],
             )
         return self._sp
 
@@ -2008,8 +2123,9 @@ class Review:
         """The meshes of a finished surface preview (viewer.columns.encode):
         the header's blocks are rows [i, j, k, nv, nf, kind], kind 0 a working
         block that changed after since, kind 1 a block of the preview; the
-        arrays v (float32, voxel coordinates of the grid) and f (int32, each
-        block's faces into its own vertices), block after block."""
+        arrays v (float32, voxel coordinates of the grid), f (int32, each
+        block's faces into its own vertices) and c (uint8, 1 at a vertex at the
+        cortex label), block after block."""
         from baillarger.viewer.columns import encode
 
         r = self._sresult(key)
@@ -2021,19 +2137,27 @@ class Review:
             dict(revision=r["revision"], cells=r["cells"], blocks=rows), arrays
         )
 
-    def surface_cut(self, key: str, axis: int, mm: float) -> bytes:
+    def surface_cut(
+        self, key: str, axis: int, mm: float
+    ) -> tuple[bytes, dict[str, str]]:
         """The cut (viewer.outlines.plane_cut) of the blocks that a finished
         surface preview shows in place of the surface's (the working blocks
         with the preview's over them) by the plane of world axis axis at mm:
-        float32 segment ends in world mm, as /outline gives them
-        (outlines.encode)."""
-        from baillarger.viewer.outlines import Outline, encode, plane_cut
+        float32 segment ends in world mm, the contact's first, and the header
+        with their number, as /outline gives them (outlines.encode)."""
+        from baillarger.viewer.outlines import (
+            Outline,
+            contact_header,
+            encode,
+            parted_cut,
+        )
 
         if axis not in (0, 1, 2):
             raise ValueError(f"axis {axis} is not 0, 1 or 2")
         r = self._sresult(key)
         A = self.affine
-        segs = [np.zeros((0, 2, 3), np.float64)]
+        on = [np.zeros((0, 2, 3), np.float64)]
+        off = list(on)
         faces = 0
         for m in SP.shown(r["working"], r["preview"]).values():
             if not len(m.f):
@@ -2042,9 +2166,12 @@ class Review:
             if not w[:, axis].min() <= mm <= w[:, axis].max():
                 continue
             faces += len(m.f)
-            segs.append(plane_cut(w, m.f.astype(np.int64), axis, mm))
-        seg = np.concatenate(segs).astype(np.float32)
-        return encode(Outline(seg, "preview", faces, faces))
+            a, b = parted_cut(w, m.f.astype(np.int64), m.contact, axis, mm)
+            on.append(a)
+            off.append(b)
+        seg = np.concatenate([*on, *off]).astype(np.float32)
+        o = Outline(seg, "preview", faces, faces, sum(map(len, on)))
+        return encode(o), contact_header(o)
 
     # -------------------------------------------------------------- routes
     def get(self, path: str, q: dict[str, str]) -> dict[str, Any]:
@@ -2062,11 +2189,13 @@ class Review:
             return self.grow_job(q["job"])
         raise KeyError(path)
 
-    def get_bytes(self, path: str, q: dict[str, str]) -> bytes | None:
-        """The binary GET routes (the surface preview's mesh and cut), or None
-        for a path that is not one of them."""
+    def get_bytes(
+        self, path: str, q: dict[str, str]
+    ) -> tuple[bytes, dict[str, str]] | None:
+        """The body and the headers of the binary GET routes (the surface
+        preview's mesh and cut), or None for a path that is not one of them."""
         if path == "/review/surface-preview/mesh":
-            return self.surface_mesh(q["job"], int(q.get("since", -1)))
+            return self.surface_mesh(q["job"], int(q.get("since", -1))), {}
         if path == "/review/surface-preview/cut":
             return self.surface_cut(q["job"], int(q["axis"]), float(q["mm"]))
         return None
@@ -2136,7 +2265,7 @@ def route(
         return True
 
     try:
-        out: dict[str, Any] | bytes | None = None
+        out: dict[str, Any] | tuple[bytes, dict[str, str]] | None = None
         if method == "GET":
             out = rv.get_bytes(path, q)
         if out is None:
@@ -2150,8 +2279,8 @@ def route(
     except Exception as exc:  # reported to the page; the server keeps serving
         _error(h, f"{type(exc).__name__}: {exc}")
         return True
-    if isinstance(out, bytes):
-        h.send(out, "application/octet-stream")
+    if isinstance(out, tuple):
+        h.send(out[0], "application/octet-stream", headers=out[1])
         return True
     h.send(json.dumps(out, default=float).encode(), "application/json")
     return True
