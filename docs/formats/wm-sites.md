@@ -125,7 +125,9 @@ ones are the real edge of the cortex; a short one is a hole.
 
 The site of a handle is the voxel of its wall nearest the wall's mean. The site
 of a piece or a loop is its vertex nearest the mean of its vertices, rounded to
-the nearest voxel. Two sites can have the same voxel.
+the nearest voxel. A voxel names its site in the
+answer log (`wm-edits/1`), so a contact site whose voxel another site has takes
+the nearest voxel that no site has.
 
 ## The table
 

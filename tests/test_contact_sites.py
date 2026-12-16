@@ -145,6 +145,7 @@ def test_the_sites_of_an_uncorrected_surface(surf: dict[bool, Path]) -> None:
         ).dataobj
     )
     walls = WS.read_walls(p["table"])
+    assert len({(r["i"], r["j"], r["k"]) for r in rows}) == len(rows)
     for r in rows:
         w = walls["index"][walls["site"] == r["rank"]]
         assert len(w) == (r["wall"] if r["kind"] == "contact-handle" else 0)
@@ -154,6 +155,16 @@ def test_the_sites_of_an_uncorrected_surface(surf: dict[bool, Path]) -> None:
         if r["kind"].startswith("contact-") and r["kind"] != "contact-handle":
             assert r["length_mm"] > 0 and r["beyond"] == "0"
             assert (r["area_mm2"] is None) == (r["kind"] == "contact-border")
+
+
+def test_a_site_takes_the_nearest_free_voxel() -> None:
+    taken: set[tuple[int, ...]] = {(5, 5, 5)}
+    c = np.array([5, 5, 5])
+    got = [tuple(WS._free(c, taken, (9, 9, 9)).tolist()) for _ in range(7)]
+    assert got[0] == (4, 5, 5) and len(taken) == 8
+    d = [sum((a - 5) ** 2 for a in v) for v in got]
+    assert d == [1, 1, 1, 1, 1, 1, 2]
+    assert tuple(WS._free(np.array([0, 0, 0]), taken, (9, 9, 9))) == (0, 0, 0)
 
 
 def test_a_corrected_surface_has_no_contact_sites(surf: dict[bool, Path]) -> None:

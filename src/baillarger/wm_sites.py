@@ -473,6 +473,25 @@ def fix_sites(
     return out
 
 
+def _free(c: Int, taken: set[tuple[int, ...]], shape: tuple[int, ...]) -> Int:
+    """The voxel nearest c (of equal ones, the first in C order) that is not in
+    taken; it is added to taken."""
+    h = 0
+    while True:
+        lo = np.maximum(c - h, 0)
+        hi = np.minimum(c + h + 1, shape)
+        q = np.stack(np.meshgrid(*map(np.arange, lo, hi), indexing="ij"), -1)
+        q = q.reshape(-1, 3)
+        d = ((q - c) ** 2).sum(1)
+        for k in np.argsort(d, kind="stable"):
+            v = tuple(int(x) for x in q[k])
+            # a voxel farther than h can be behind a nearer one outside the cube
+            if d[k] <= h * h and v not in taken:
+                taken.add(v)
+                return np.array(v, np.int64)
+        h += 1
+
+
 def contact_rows(
     walls: HandleWalls,
     small: list[SheetPart],
@@ -481,14 +500,19 @@ def contact_rows(
     seg: npt.NDArray[np.integer[Any]],
     filled: tuple[int, ...],
     fixes: npt.NDArray[np.integer[Any]],
+    others: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """The contact's sites (baillarger.contact_sites), with no rank, in their
-    order: the handles, the small pieces, the border loops."""
+    order: the handles, the small pieces, the border loops. A site is named by its
+    voxel (docs/formats/wm-edits.md), so each gets one that no site before it and
+    none of the rows others has (_free)."""
+    taken: set[tuple[int, ...]] = {(r["i"], r["j"], r["k"]) for r in others}
     mask = np.isin(seg, filled)
     hi = np.array(seg.shape, np.int64) - 1
     out = []
 
     def add(kind: str, c: Int, **cols: Any) -> None:
+        c = _free(c, taken, seg.shape)
         row: dict[str, Any] = dict(
             rank=0, kind=kind, i=int(c[0]), j=int(c[1]), k=int(c[2]), faces=0
         )
@@ -590,9 +614,12 @@ def _load(surf: Path) -> _Loaded:
     )
 
 
-def _contact(L: _Loaded) -> tuple[HandleWalls, list[dict[str, Any]]] | None:
+def _contact(
+    L: _Loaded, others: list[dict[str, Any]]
+) -> tuple[HandleWalls, list[dict[str, Any]]] | None:
     """The handles and the sites of the contact, or None if the segmentation had
-    the topology correction or the surface has no contact file."""
+    the topology correction or the surface has no contact file. others: the rows
+    of the other kinds (contact_rows)."""
     side = read_sidecar(sidecar_path(L.dseg), DSEG_SPEC)
     if side.get("Corrected", True) or L.contact is None:
         return None
@@ -610,7 +637,9 @@ def _contact(L: _Loaded) -> tuple[HandleWalls, list[dict[str, Any]]] | None:
     small, loops = sheet_parts(
         L.v_mm, L.f, L.contact, outer.astype(np.int64), CORTEX_LABEL[hemi]
     )
-    return walls, contact_rows(walls, small, loops, L.v_vox, L.seg, L.filled, L.fx)
+    return walls, contact_rows(
+        walls, small, loops, L.v_vox, L.seg, L.filled, L.fx, others
+    )
 
 
 def random_sites(
@@ -666,7 +695,7 @@ def write_sites(surf: Path, out: Path | None = None) -> dict[str, Path]:
     if table_path.exists():
         fix_rows = fix_sites(read_table(table_path), L.seg, filled, L.fx)
         extra = [table_path]
-    found = _contact(L)
+    found = _contact(L, S.rows + S.crease_rows + fix_rows)
     walls, crows = found if found else (HandleWalls([], 0, 0), [])
     rows = queue(S.rows, fix_rows, S.crease_rows, crows)
     p = sites_paths(surf, out)
