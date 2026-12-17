@@ -164,8 +164,8 @@ These hold for every script of this plan.
     run are `label_edits.apply(dseg, edits)`; `crop.crop` does not apply
     them. The copy's SHA-256 and count are in the run record;
   - the echoes 1–3 (`~/data/baillarger/echoes/`);
-    - the noise file
-  `scratch/phase-1.2/derivatives/…_desc-orientnoise_noise.json`
+  - the noise file
+    `scratch/phase-1.2/derivatives/…_desc-orientnoise_noise.json`
     (`orient_noise.read_noise`), copied in work item 1. It was measured
     on these echoes (its echo 1 SHA-256 is the data home's). No new noise
     measurement is made.
