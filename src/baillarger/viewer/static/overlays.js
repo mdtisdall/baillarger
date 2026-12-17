@@ -186,8 +186,9 @@ OVL.lines = [
   { name: "white surface", css: OUTLINE_COL, shown: () => OVL.outlines },
   { name: "Σ", css: SIGMA_COL, shown: () => OVL.sigma.on && OVL.sigma.step !== null },
 ];
-const CHOICES = { none: [], wm: ["wm", "fixes"], labels: ["labels"], fixes: ["fixes"], both: ["labels", "fixes"] };
-const CHOICE_TEXT = { wm: "WM mask + fixes", both: "labels + fixes" };
+const CHOICES = { none: [], wm: ["wm", "fixes"], labels: ["labels"], fixes: ["fixes"], both: ["labels", "fixes"],
+                  far: ["farcortex"] };
+const CHOICE_TEXT = { wm: "WM mask + fixes", both: "labels + fixes", far: "far cortex" };
 const KEY_MAX = 8;   // a layer whose table has at most this many values gets a key
 
 async function layer(name) {

@@ -86,6 +86,18 @@ standard. The `desc` value is ours. The table is the dseg's look-up table
 | `Regions` | integer | yes | Rows of the table |
 | `RegionVoxels` | integer | yes | Voxels of all the regions |
 
+## In the viewer
+
+`python -m baillarger.viewer ... --far-cortex DSEG` (`DSEG`: the
+`desc-farcortex_dseg.nii.gz`, with its table next to it;
+`baillarger.viewer.far_regions`) adds a bar to the volume pane: ‹ and ›, or
+the list, step through the regions in the table's order. Each step moves the
+crosshair to the region's deepest voxel, centres the slices on it and zooms so
+that the region's box fills them. "show" puts the regions over the echo (the
+label menu's "far cortex": one colour per region, six colours in turn). The
+corrections are painted as any other label edit. The viewer reads the map and
+the table once: after a new run of the check, start it again.
+
 ## Memory and scale
 
 The distance is exact: the separable transform of Felzenszwalb and

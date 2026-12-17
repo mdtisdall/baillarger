@@ -138,7 +138,9 @@ def colour_table(kind: str) -> dict[str, dict[str, Any]]:
 class Named:
     volume: LazyVolume
     kind: str  # "image" or "labels"
-    table: str | None  # the colour table of a label image: "labels" or "fixes"
+    table: (
+        str | None
+    )  # the colour table of a label image (colour_table, or Volumes.tables)
     disk_dtype: str
 
 
@@ -149,6 +151,9 @@ class Volumes:
         self.items: dict[str, Named] = {}
         self.same_as: dict[str, str] = {}  # a second name -> the first one
         self.build = threading.Lock()  # one pyramid built at a time
+        #: colour tables of their own, by name, as colour_table gives them (a
+        #: table whose values a file sets: baillarger.viewer.far_regions)
+        self.tables: dict[str, dict[str, dict[str, Any]]] = {}
 
     def add(
         self,
@@ -224,7 +229,8 @@ class Volumes:
         n = self.items[name]
         out = dict(n.volume.meta(), kind=n.kind)
         if n.table is not None:
-            out["table"] = colour_table(n.table)
+            t = self.tables.get(n.table)
+            out["table"] = t if t is not None else colour_table(n.table)
         return out
 
 

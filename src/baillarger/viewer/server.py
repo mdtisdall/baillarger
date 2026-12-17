@@ -54,6 +54,8 @@ Requests:
 - Per-vertex scalar maps (baillarger.viewer.overlay; with --overlay): /overlay/meta,
   /overlay/<file>/<map>?agg=max|min (float32 on the overview vertices),
   /overlay/<file>/<map>/sites?n=&spacing=&order=, /overlay/at?v=1,2,3.
+- The regions of cortex far from the WM (baillarger.viewer.far_regions; with
+  --far-cortex): /far/regions; their map is the named volume "farcortex".
 - POST /state {from, patch}: merge patch into the state; every page gets
   {from, seq, patch}. `windows` in a patch names only the volumes that change
   ({name: [lower, upper]}, or null for the volume's default again); the state and
@@ -75,6 +77,7 @@ from urllib.parse import parse_qs, urlparse
 
 from baillarger.data import echo_path
 from baillarger.viewer import columns as VC
+from baillarger.viewer import far_regions as VF
 from baillarger.viewer import outlines as VO
 from baillarger.viewer import overlay as VOL
 from baillarger.viewer import review as VR
@@ -179,6 +182,7 @@ class Handler(BaseHTTPRequestHandler):
     wmreview: VR.Review | None = None  # the stream 1 review (baillarger.viewer.review)
     overlays: VOL.Overlays | None = None  # per-vertex maps (baillarger.viewer.overlay)
     sigma: VS.SigmaSteps | None = None  # Σ by step (baillarger.viewer.sigma_steps)
+    far: VF.FarRegions | None = None  # baillarger.viewer.far_regions
     lock = threading.Lock()  # one computation at a time
 
     def log_message(self, format: str, *args: Any) -> None:
@@ -310,6 +314,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if VOL.route(self, u.path, q):
             return
+        if VF.route(self, u.path, q):
+            return
         w = self.white
         if w is None:
             self.send_error(404)
@@ -377,6 +383,7 @@ def serve(
     wmreview: VR.Review | None = None,
     overlays: VOL.Overlays | None = None,
     sigma: VS.SigmaSteps | None = None,
+    far: VF.FarRegions | None = None,
 ) -> ThreadingHTTPServer:
     """The server on a white surface (white). volume: the bricks of the volume pane
     (baillarger.viewer.bricks); volumes, outlines, columns: the other panes' data, if
@@ -392,6 +399,7 @@ def serve(
     Handler.wmreview = wmreview
     Handler.overlays = overlays
     Handler.sigma = sigma
+    Handler.far = far
     Handler.shared = Shared()
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     srv.daemon_threads = True
@@ -428,6 +436,7 @@ def main(argv: list[str] | None = None) -> None:
     VR.add_arguments(ap)
     VOL.add_arguments(ap)
     VS.add_arguments(ap)
+    VF.add_arguments(ap)
     ap.add_argument("--port", type=int, default=8790)
     a = ap.parse_args(argv)
     t0 = time.time()
@@ -476,8 +485,10 @@ def main(argv: list[str] | None = None) -> None:
     except ValueError as exc:
         ap.error(str(exc))
     overlays: VOL.Overlays | None = None
+    far: VF.FarRegions | None = None
     try:
         overlays = VOL.for_white(a, white)
+        far = VF.for_args(a, volumes)
     except ValueError as exc:
         ap.error(str(exc))
     srv = serve(
@@ -491,6 +502,7 @@ def main(argv: list[str] | None = None) -> None:
         wmreview=wmreview,
         overlays=overlays,
         sigma=VS.for_args(a),
+        far=far,
     )
     print(
         f"serving on http://127.0.0.1:{a.port}/ ({time.time() - t0:.0f} s)", flush=True
