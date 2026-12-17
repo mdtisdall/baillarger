@@ -14,14 +14,14 @@ In this plan:
 
 1. the outer surface of the cortex comes first, from the cortex label and
    the image;
-2. a fused sulcus in the patch gets a cut that a person makes or accepts;
-3. τ is grown inward from that surface, in the patch only.
+2. τ is grown inward from that surface, in the patch only.
 
-The plan names the algorithms to implement for steps 1 and 3, and how to
+The plan names the algorithms to implement for both steps, and how to
 compare them. It does not pick a winner: the comparison does that.
 
-What this plan does not do: the topology of Σ on the hemisphere, contacts
-with no person, excisions, and scale. That work continues on its own
+What this plan does not do: fused sulci, the topology of Σ on the
+hemisphere, contacts, excisions, and scale. The patch in hand has no fused
+sulcus, and the work starts on that patch only. That work continues on its own
 track. This plan gives it two things: a target to measure against, and
 evidence about which terms of the τ model the laminar signal needs.
 
@@ -37,9 +37,6 @@ evidence about which terms of the τ model the laminar signal needs.
   of a box face are not used (the main plan's rule for boxes). The margin
   is tested: the same run in a larger box must give the same result in the
   patch.
-- Later patches, in this order: a patch that has a fused sulcus (the cut,
-  step 2); a patch of V1 with a visible stria (a known band to follow).
-  The user picks them in the viewer.
 
 ## What the first look showed
 
@@ -48,15 +45,10 @@ Scratch scripts, whole right hemisphere and this patch (2026-12-17):
 - Thickness from the outside, T = distance to the outside + distance to
   the WM labels, has a median of 2.6 mm over the cortex label. 7.9 cm³ of
   179.7 cm³ has T above 4 mm. Thick cortex is a small share.
-- The ridge of the WM distance inside the cortex label runs down the
-  middle of the fused sulcus that was checked. It is a proposal for a cut,
-  not a result: the ridge is the middle between the two WM faces, and the
-  reports found the contact up to about 0.6 mm from that middle where the
-  banks differ in thickness (`reports/Seismic flattening for cortical
-  layers.md`, finding 11).
-- In the patch there is no ridge voxel and no label other than cortex, WM
-  and outside. A fused sulcus with a ridge lies just outside the patch,
-  inside the box.
+- In the patch there is no fused sulcus (no ridge of the WM distance
+  inside the cortex label) and no label other than cortex, WM and outside.
+  A fused sulcus lies just outside the patch, inside the box. Nothing is
+  judged there.
 - Relative depth by distance already orders the echoes tightly. All three
   echoes fall with depth, most in echo 3. Echoes 2 and 3 have a shallow
   minimum near 0.6–0.7 of the depth (a few percent). The pooled profile
@@ -218,32 +210,7 @@ of outside − 0.5.
   offset and the share within one voxel.
 - Self-consistency: echo 1 against echo 2; the box against the larger box.
 
-## Step 2: the cut at a fused sulcus
-
-Not needed in the first patch. It is tested at the fused sulcus beside it
-and in the second patch.
-
-- **C0, paint.** The user paints label 0 with the existing brush; the edit
-  goes into the label edits file. Step 1 then moves the faces of the cut
-  to the contrast. Against: a painted line takes away at least one voxel
-  (0.16 mm) of tissue from the two tops, which is of the order of layer I.
-- **C1, the ridge as a proposal.** The ridge of the WM distance inside the
-  cortex label is shown as a proposal that the user accepts, moves or
-  refuses, as the grow brush's proposals. Against: the ridge is the middle
-  between the WM faces, not the contact.
-- **C2, the proposal moved to the dark sheet.** Within a band round C1
-  (about 0.8 mm), a minimum-cost surface on the darkness of the weighted
-  echoes, tied at its border to labelled outside, with the measured bound
-  on the slope between neighbours (the first-pia horizon's form, on our
-  own max flow). The band and the tie to labelled outside are the guards
-  against the far stria. The user still accepts each cut.
-
-Open: a cut should have no thickness (two tops in one voxel are a contact,
-gap h/4). A set of voxel faces would hold that; `label-edits/1` holds
-voxels only. The first test uses C0 and measures what the lost voxel does
-to the outer band; a face format is decided after that.
-
-## Step 3: τ
+## Step 2: τ
 
 Domain: the tissue behind the outer surface in the box, the cortex label
 and the WM behind it by a margin. τ = 0 on the surface. The WM label is
@@ -275,9 +242,9 @@ goes.
   distance to the WM). The first look used it.
 - R2: the Laplace potential between the outer surface and the WM face.
   The earlier objections were that it needs the outer boundary first and
-  that it makes fused cortex look open; with step 1 and step 2 done, both
-  are met. Still against: it thickens the outer laminae on crowns, the
-  wrong way.
+  that it makes fused cortex look open; step 1 gives the boundary, and the
+  patch has no fused cortex. Still against: it thickens the outer laminae
+  on crowns, the wrong way.
 
 ### D1: arrival time under the data's metric
 
@@ -341,7 +308,7 @@ result is written back as τ.
 - Moving the surface by the τ energy: a later stage, after τ on a fixed
   surface is understood.
 - The joint warp by QPBO: it solves the top and the levels together; here
-  the top is given. It can return at a patch with a contact.
+  the top is given.
 
 ### Columns and the unfolded volume
 
@@ -377,7 +344,7 @@ Shown to the user with the candidates not named.
 
 Each item is its own branch and PR. Scripts go to `prototypes/scripts/`
 and take their paths as arguments. A report with its figures follows items
-2, 3 and 5.
+2 and 3.
 
 1. The patch: the crop with its margin (`baillarger.crop`), the near
    ribbon, and the scratch scripts of the first look as tracked
@@ -386,9 +353,7 @@ and take their paths as arguments. A report with its figures follows items
 3. τ: D0, R1, R2, D1, D2a–c, the columns, the unfolded volume and the
    views; the user's review.
 4. D3 on the best columns.
-5. The cut (C0–C2) at the fused sulcus beside the patch; then the second
-   and third patches.
-6. What goes into the package, with format specs (BIDS names, sidecars),
+5. What goes into the package, with format specs (BIDS names, sidecars),
    is decided from the results.
 
 ## Open questions for the user
@@ -398,6 +363,3 @@ and take their paths as arguments. A report with its figures follows items
 2. May R1 and R2 name the WM label's face as a bottom, as references only?
 3. Will you mark points on the pial edge in the patch for the surface
    comparison, or should the comparison rest on the edge profile alone?
-4. The cut: start with painted voxels and measure the loss, or decide a
-   face format first?
-5. Which patches come second and third?
