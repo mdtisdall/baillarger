@@ -42,7 +42,7 @@ Readings of the plan, stated here because the plan leaves them open:
   mesh, mesh_checks.vertex_neighbours) of the angle between the unit
   vertex normals (mesh_checks.vertex_normals); median and 90th percentile
   over the disc vertices. check_mesh on the whole mesh, default fold_cos.
-- Self-consistency (S1-echo1 vs S1-echoes123, S3-echoes23 vs S3-echoes123)
+- Self-consistency (S1-echo1 vs S1-echoes123, S3-echoes23 vs S3-echoes123, S3c-echoes23 vs S3c-echoes123)
   and box vs large: the offset of the second surface from the first, at the
   first's disc vertices p: closest_on(second mesh, p), signed + where the
   second lies deeper (- sign(phi_second(p)); the large field is sampled at
@@ -87,7 +87,7 @@ PCT = (1, 5, 25, 50, 75, 95, 99)
 OFFSETS_MM = (-3.0, -1.5, 0.0, 1.5, 3.0)
 SPREAD_LIMIT = 0.16
 MAP_RANGE = 0.48
-PAIRS = (("S1-echo1", "S1-echoes123"), ("S3-echoes23", "S3-echoes123"))
+PAIRS = (("S1-echo1", "S1-echoes123"), ("S3-echoes23", "S3-echoes123"), ("S3c-echoes23", "S3c-echoes123"))
 TOL = 1e-9
 
 
