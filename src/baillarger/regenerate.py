@@ -199,6 +199,8 @@ def _steps(
     device: str | None,
     workers: int | None,
     correct: bool,
+    random_share: float,
+    random_seed: int,
 ) -> Path:
     """The four steps, written into stage. Returns the fix table's path."""
     log.info("regenerate: step 1 of 4, the dseg (white_dseg)")
@@ -209,7 +211,7 @@ def _steps(
     log.info("regenerate: step 3 of 4, the overview (white_overview)")
     white_overview.write_white_overview(surf, workers=workers)
     log.info("regenerate: step 4 of 4, the sites (wm_sites)")
-    wm_sites.write_sites(surf)
+    wm_sites.write_sites(surf, None, random_share, random_seed)
     return d["table"]
 
 
@@ -226,10 +228,13 @@ def regenerate(
     device: str | None = None,
     workers: int | None = 4,
     correct: bool = True,
+    random_share: float = 0.0,
+    random_seed: int = 0,
 ) -> Regenerated:
     """Run the four steps on the input labels inp with the diff edits into a
     new directory in root, then move their files over the old files in root
-    (the module's docstring). correct: as for white_dseg.wm_topo. First
+    (the module's docstring). correct: as for white_dseg.wm_topo. random_share
+    and random_seed: as for wm_sites.write_sites. First
     finishes a stopped run (finish). If a
     step fails, the new directory is deleted, the old outputs are unchanged,
     and the error is raised. Raises ValueError if edits is in root itself,
@@ -241,6 +246,7 @@ def regenerate(
             "on ROOT would block the diff's lock. Put the diff in a "
             "subdirectory (label_edits.bids_path puts it in anat/)"
         )
+    wm_sites.random_count(0, random_share)  # checks the share before the work
     root.mkdir(parents=True, exist_ok=True)
     keep = {inp.resolve()} | (set() if edits is None else {edits.resolve()})
     with locked(root):
@@ -248,7 +254,17 @@ def regenerate(
         stage = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=root))
         try:
             seeded = _seed(stage, root, inp)
-            table = _steps(inp, edits, stage, block, device, workers, correct)
+            table = _steps(
+                inp,
+                edits,
+                stage,
+                block,
+                device,
+                workers,
+                correct,
+                random_share,
+                random_seed,
+            )
             _relocate(stage, root)
             rel = sorted(
                 r
@@ -324,6 +340,7 @@ def main(argv: list[str] | None = None) -> None:
         help="where the mesh steps run (default: $BAILLARGER_DEVICE, else auto)",
     )
     ap.add_argument("--workers", type=int, default=4, help="processes to decimate")
+    wm_sites.add_random_arguments(ap)
     a = ap.parse_args(argv)
     edits = None if a.no_edits else a.edits or standard_edits(a.input)
     log.info(f"regenerate: edits {edits if edits is not None else 'none'}")
@@ -335,6 +352,8 @@ def main(argv: list[str] | None = None) -> None:
         a.device,
         a.workers,
         not a.uncorrected,
+        a.random_share,
+        a.random_seed,
     )
     for p in r.files:
         print(f"written: {p}")

@@ -112,7 +112,7 @@ def test_replaced_outputs_refuse_each_write_until_a_new_viewer(
 ) -> None:
     f = bids_files
     rv = make(f)
-    rv.start(0, None)
+    rv.start()
     rv.next()
     rv.paint(paint_strokes((0, [(4, 4, 4)])))
     assert rv.queue()["outputs_changed"] == []

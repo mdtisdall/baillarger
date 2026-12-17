@@ -1,6 +1,7 @@
 # wm-sites: the places of the white surface to review
 
-SpecVersion `wm-sites/1`. Written by `python -m baillarger.wm_sites SURF [--out DIR]`
+SpecVersion `wm-sites/1`. Written by
+`python -m baillarger.wm_sites SURF [--out DIR] [--random-share S] [--random-seed N]`
 (`baillarger.wm_sites.write_sites`) from a white surface (`white-surf/1`), its
 corrected segmentation and its fixes (`wm-dseg/1`); read by
 `baillarger.wm_sites.read_sites`. The sidecar's keys are enforced by
@@ -14,16 +15,16 @@ reads them.
 
 ## Site kinds
 
-| Kind | From | In the file |
-|---|---|---|
-| `override` | A fix that changes edited voxels (the fix table's `overrides` is not `n/a`, `wm-dseg-fixes/1`) | yes |
-| `contact-handle` | A wall that closes a handle of the WM mask at the contact with the cortex (The contact's sites) | yes |
-| `contact-piece` | A piece of the contact besides the largest | yes |
-| `contact-border` | A border loop of the largest piece of the contact | yes |
-| `misfacing` | Misfacing faces of the surface (below) | yes |
-| `crease` | Crease edges of the surface (Creases) that no misfacing site takes | yes |
-| `handle-fix` | A handle fix (`handle_cut` or `handle_fill`) with a wall of `MinWallVoxels` or more, that is not an override | yes |
-| `random` | A random vertex of the surface, drawn for a session (Random sites) | no |
+| Kind | From |
+|---|---|
+| `override` | A fix that changes edited voxels (the fix table's `overrides` is not `n/a`, `wm-dseg-fixes/1`) |
+| `contact-handle` | A wall that closes a handle of the WM mask at the contact with the cortex (The contact's sites) |
+| `contact-piece` | A piece of the contact besides the largest |
+| `contact-border` | A border loop of the largest piece of the contact |
+| `misfacing` | Misfacing faces of the surface (below) |
+| `crease` | Crease edges of the surface (Creases) that no misfacing site takes |
+| `handle-fix` | A handle fix (`handle_cut` or `handle_fill`) with a wall of `MinWallVoxels` or more, that is not an override |
+| `random` | A random vertex of the surface (Random sites) |
 
 To accept the fix of an override site, the user writes the fix's labels
 into the label edits (`label-edits/1`). Then the edited voxels have the
@@ -157,12 +158,12 @@ override sites (by fix id), then the contact's sites (the handles, the pieces,
 the border loops), then the misfacing sites (in their order,
 below), then the crease sites (in their order, below), then the handle-fix
 sites (larger walls first; ties: by fix id). With an excision map, the sites at
-an excision come after all of these, in the same order (Excisions). An empty
-value is `n/a`.
+an excision come after all of these, in the same order (Excisions). The random
+sites are among the others (Random sites). An empty value is `n/a`.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `rank` | integer | Place in the queue, from 1. 0 means no rank (a random site) |
+| `rank` | integer | Place in the queue, from 1. 0 means no rank (a random site); the ranked sites are numbered without the random ones |
 | `kind` | string | A kind of Site kinds |
 | `i`, `j`, `k` | integer | The site's centre voxel (0-based) on the segmentation's grid |
 | `faces` | integer | Its misfacing faces (0 for the other kinds) |
@@ -200,19 +201,18 @@ the larger `crease_angle` first, then by the centre voxel.
 
 ## Random sites
 
-Random sites are not ranked and are not in the file. They are a sample of the
-surface, to compare with the ranked sites. A review session records `n` and
-the `seed`. The same call then gives the same sites.
+Random sites are a sample of the surface, to compare with the ranked sites: an
+error at a random site that no ranked site is near is one that the detectors
+miss. They are in the table only if the command is given a random share S
+(`--random-share`, 0 to below 1; the default is 0). With N ranked sites, the
+table has n = round(N S / (1 - S)) random sites, so S is their share of the rows.
 
-The draw: `baillarger.wm_sites.read_random_sites(surf, n, seed)` loads the
-surface, the corrected segmentation and the fixes as `write_sites` does, then
-calls `baillarger.wm_sites.random_sites(v_vox, n, seed, seg, filled, fixes)`.
-That function takes the vertex numbers
+The draw: `baillarger.wm_sites.random_sites` takes the vertex numbers
 
     np.random.default_rng(seed).choice(len(v_vox), size=n, replace=False)
 
 where `v_vox` holds the vertices of the white surface in voxels of the
-segmentation's grid. Each vertex has the same weight. The `n` vertices are
+segmentation's grid and `seed` is `--random-seed` (default 0). Each vertex has the same weight. The `n` vertices are
 different. `n` more than the number of vertices is an error. `n` = 0 gives no
 sites.
 
@@ -220,7 +220,13 @@ The site of a vertex is its position rounded to the nearest voxel (`np.rint`),
 then clipped into the grid. The row has the same columns as a ranked row. The
 measures are those of a ranked site, taken at that voxel. `kind` is `random`,
 `rank` is 0, `faces` and `creases` are 0, and `crease_angle` and `proposal`
-are `n/a`. The rows are in the order of the draw.
+are `n/a`. A random site at the voxel of another site is left out.
+
+The places of the random sites among the n + N rows are the first n of
+`np.random.default_rng(seed).permutation(n + N)` (`baillarger.wm_sites.mix`),
+in the order of the draw. The ranked sites keep their order.
+
+The review pane does not say that a site is random until it is answered.
 
 ## Sidecar keys: wm-sites/1
 
@@ -244,6 +250,8 @@ are `n/a`. The rows are in the order of the draw.
 | `CoreVoxels` | integer | yes | Half-side of the cube in which thickness and gap are read |
 | `MinWallVoxels` | integer | yes | The smallest wall of a `handle-fix` site |
 | `SitesByKind` | object | yes | Rows of the table, by kind |
+| `RandomShare` | number | no | The share of random sites asked for. Not there with no random sites |
+| `RandomSeed` | integer | no | The seed of the random sites. Not there with no random sites |
 | `ExcisionVoxels` | integer | no | Half-side of the cube in which excised voxels are counted. Not there with no excision map |
 | `ExcisionSites` | integer | no | Rows of the table with `excised` above 0. Not there with no excision map |
 | `WallsFile` | string | no | The name of the walls' file, next to the table |

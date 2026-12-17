@@ -263,9 +263,7 @@ def test_the_command_writes_sites_that_the_answer_log_takes(
     log = E.EditLog.create(
         tmp_path / "sub-T01_ses-S1_desc-wmedits_edits.jsonl", dseg, "R"
     )
-    s = log.start_session(
-        0.0, None, bids.file_sha256(dseg), bids.file_sha256(p["table"])
-    )
+    s = log.start_session(bids.file_sha256(dseg), bids.file_sha256(p["table"]))
     site = (rows[0]["i"], rows[0]["j"], rows[0]["k"])
     log.shown(s, site, rows[0]["kind"], rows[0]["rank"], rows[0]["score"])
     log.answer(s, site, "manual-paint", [site], [0], None, 3.0)

@@ -1,7 +1,7 @@
 // The stream 1 review pane (phase 4.2): stream 1's queue of sites, the site answers with their previews, and scribbles,
 // written to the edit log (wm-edits/1) by the server (baillarger.viewer.review); and the paint mode with its undo. A site
 // answer and a paint write their labels into the label edits (label-edits/1), the diff that the dseg reads; a scribble does
-// not. The pane holds no stream 1 logic: the server calls phase 1.3's code for the queue, the random sites, the choices,
+// not. The pane holds no stream 1 logic: the server calls phase 1.3's code for the queue, the choices,
 // their previews, the log and the edits.
 // "accept the fix" (accept-fix) shows at an override site only: it writes the site's fix's labels into the edits.
 // "apply the wall" (apply-wall; the button names the move: make the wall WM, or cut it) shows at a contact-handle site
@@ -228,13 +228,10 @@ function sessionBar() {
   const s = R.session, el = $("rvsession");
   if (R.meta.paint_only) { el.innerHTML = `<b>Paint only</b> (no queue): the paint mode writes into the label edits ${esc(R.meta.edits)}`; return; }
   if (!s) {
-    el.innerHTML = `<b>No session.</b> <label title="the share of random, unranked sites in this session (0 to 1; no default)">random share
-      <input type="number" id="rvshare" min="0" max="1" step="0.05" placeholder="0–1" style="width:64px"></label>
-      <label>seed <input type="number" id="rvseed" step="1" style="width:90px" value="${Math.floor(Math.random() * 2 ** 31)}"></label>
-      <button id="rvstart">start session</button>`;
+    el.innerHTML = `<b>No session.</b> <button id="rvstart">start session</button>`;
     $("rvstart").onclick = start; return;
   }
-  el.innerHTML = `<b>Session ${esc(s.id)}</b> · random share ${s.random_share} · seed ${s.seed} · ${s.n_random} random + ${s.n_ranked} ranked sites
+  el.innerHTML = `<b>Session ${esc(s.id)}</b> · ${s.n_ranked} sites${s.n_random ? ` + ${s.n_random} random` : ""}
     <button id="rvnext" title="key n">next site (n)</button>`;
   $("rvnext").onclick = next;
 }
@@ -259,11 +256,8 @@ async function refresh() {
 
 // ------------------------------------------------------------------ a session, its sites, the answers
 async function start() {
-  const v = $("rvshare").value.trim(), share = Number(v), seed = Number($("rvseed").value);
-  if (v === "" || !(share >= 0 && share <= 1)) { say("give the random share: a number from 0 to 1", true); return; }
-  if (!Number.isInteger(seed)) { say("the seed must be an integer", true); return; }
-  try { await post("/review/session", { random_share: share, seed }); } catch (e) { say(e.message, true); return; }
-  await refresh(); say(`session started: random share ${share}, seed ${seed}`); await next();
+  try { await post("/review/session", {}); } catch (e) { say(e.message, true); return; }
+  await refresh(); say("session started"); await next();
 }
 async function next() {
   if (!R.session) { say("start a session first", true); return; }

@@ -1,5 +1,5 @@
 """The stream 1 review pane's server side (phase 4.2): the queue of sites
-(wm-sites/1), review sessions with random sites, the site answers with their
+(wm-sites/1), the review sessions, the site answers with their
 previews, and scribbles, written to the answer log (wm-edits/1); and the
 paint mode with its undo. A site answer and a paint change the labels: they
 write into the label edits (label-edits/1, baillarger.label_edits), the one
@@ -9,18 +9,12 @@ baillarger.wm_edits, baillarger.wm_choices, baillarger.fix_diff) and
 baillarger.label_edits, and writes nothing else.
 
 Sites. A site is its voxel (i, j, k) on the segmentation's grid; the page names
-it "i,j,k". The ranked sites are the rows of the queue file, in its order (rank
-1, 2, ...).
+it "i,j,k". The sites are the rows of the queue file, in its order: the ranked
+sites (rank 1, 2, ...) and the random sites among them, if the file has any.
 
-Sessions. A session starts with a random share s (0 to 1, given by the
-reviewer; there is no default) and a seed. Its sites are the N ranked sites and
-n random sites (wm_sites.read_random_sites with the seed), with
-n = round(N s / (1 - s)), so that random sites are the share s of the session's
-sites (s = 1: N random sites and no ranked one). The random sites take
-positions among the ranked ones drawn with the same seed
-(numpy.random.default_rng(seed).permutation); the ranked sites keep their order.
-After a restart, the last session of the log is resumed: its sites are drawn
-again from its share and seed, and the log gives the state of each.
+Sessions. The sites of a session are all the sites of the queue. After a
+restart, the last session of the log is resumed: the log gives the state of
+each site.
 
 State of a site in the session: answered (an answer of the session names it),
 skipped (a skip record and no answer), shown (a shown record only) or
@@ -38,7 +32,7 @@ Routes (Review.get, Review.post), JSON:
   text (the wall's voxels, the piece's area or the loop's length), or null.
   excised: the excised voxels near the site (wm-sites/1), or null (no excision
   map, or a random site before its answer).
-- POST /review/session {random_share, seed} or {resume: true}.
+- POST /review/session {}: a new session; {resume: true}: the last one.
 - GET /review/next[?site=i,j,k]: the next site not shown (or the site named);
   the log records it as shown. {site: {id, kind, rank, voxel, mm,
   proposal, move, wall, length_mm, area_mm2, beyond, excised}} or {site: null} when the
@@ -331,7 +325,7 @@ from baillarger.labels import CORTEX_LABEL, LUT_NAMES, WM_LABEL
 from baillarger.viewer import surface_preview as SP
 from baillarger.viewer.jobs import Jobs
 from baillarger.wm_edits import EditLog, read_log
-from baillarger.wm_sites import read_random_sites, read_sites, read_walls
+from baillarger.wm_sites import read_sites, read_walls
 
 type Arr = npt.NDArray[Any]
 type Site = tuple[int, int, int]
@@ -450,29 +444,6 @@ def parse_site(x: Any) -> Site:
     if len(v) != 3:
         raise ValueError(f"a site is 3 integers, not {x!r}")
     return (v[0], v[1], v[2])
-
-
-def random_count(n_ranked: int, share: float) -> int:
-    """The number of random sites for a share of the session (module
-    docstring)."""
-    if not 0 <= share <= 1:
-        raise ValueError(f"the random share must be from 0 to 1, not {share}")
-    if share == 1:
-        return n_ranked
-    return int(round(n_ranked * share / (1 - share)))
-
-
-def session_order(
-    ranked: list[dict[str, Any]], random: list[dict[str, Any]], seed: int | None
-) -> list[dict[str, Any]]:
-    """The ranked rows in their order with the random rows at positions drawn
-    with the seed."""
-    n = len(ranked) + len(random)
-    if not random:
-        return list(ranked)
-    pos = set(np.random.default_rng(seed).permutation(n)[: len(random)].tolist())
-    rr, kk = iter(random), iter(ranked)
-    return [next(rr) if i in pos else next(kk) for i in range(n)]
 
 
 def classes(hemi: str) -> list[dict[str, Any]]:
@@ -732,7 +703,6 @@ class Review:
         dseg: Path,
         labels: Callable[[], Arr],
         affine: npt.ArrayLike,
-        random: Callable[[int, int], list[dict[str, Any]]] | None,
         choices: Choices | None = None,
         inputs: Path | None = None,
         regenerate: Sequence[str] = REGENERATE,
@@ -797,7 +767,7 @@ class Review:
         if sidecar_path(Path(dseg)).exists():
             side = white_dseg.dseg_sidecar(Path(dseg))
             self.corrected = bool(side.get("Corrected", True))
-        self.labels, self.random = labels, random
+        self.labels = labels
         self.affine = np.asarray(affine, np.float64)
         self.shape = tuple(int(n) for n in nib.nifti1.load(dseg).shape[:3])
         if self._log is not None and tuple(self._log.read().shape) != self.shape:
@@ -822,9 +792,13 @@ class Review:
         self.dseg = Path(dseg)
         self.lock = threading.Lock()  # every write, and the session
         self.session: int | None = None
-        self.share: float | None = None
-        self.seed: int | None = None
-        self.order: list[dict[str, Any]] = []
+        #: the rows of the queue file, each with how it was chosen
+        self.order: list[dict[str, Any]] = [
+            dict(r, how="random", rank=None)
+            if r["kind"] == "random"
+            else dict(r, how="ranked")
+            for r in self.rows
+        ]
         #: the previews of the choices (module docstring)
         self.jobs: Jobs[dict[str, Any]] = Jobs(
             log=lambda m: None, keep_in_memory=PREVIEWS_KEPT
@@ -868,7 +842,7 @@ class Review:
         self.editing = bool(editing)
         last = self._log.sessions() if self._log is not None else []
         if last:
-            self._resume(last[-1])
+            self.session = int(last[-1]["Session"])
 
     @property
     def paint_only(self) -> bool:
@@ -884,41 +858,11 @@ class Review:
         return self._log
 
     # -------------------------------------------------------------- sessions
-    def _ranked(self) -> list[dict[str, Any]]:
-        return [dict(r, how="ranked") for r in self.rows]
-
-    def _draw(self, share: float, seed: int | None) -> list[dict[str, Any]]:
-        n = random_count(len(self.rows), share)
-        assert self.random is not None
-        rnd = (
-            [dict(r, how="random", rank=None) for r in self.random(n, seed or 0)]
-            if n
-            else []
-        )
-        ranked = [] if share == 1 else self._ranked()
-        return session_order(ranked, rnd, seed)
-
-    def _resume(self, rec: dict[str, Any]) -> None:
-        self.session = int(rec["Session"])
-        self.share, self.seed = float(rec["RandomShare"]), rec["RandomSeed"]
-        self.order = self._draw(self.share, self.seed)
-
-    def start(self, share: float, seed: int | None) -> dict[str, Any]:
+    def start(self) -> dict[str, Any]:
         """A new session (module docstring)."""
-        _ = self.log  # refused when paint only
-        share = float(share)
-        random_count(len(self.rows), share)  # checks the share
-        if share > 0 and seed is None:
-            raise ValueError("a seed is needed when the random share is above 0")
+        log = self.log  # refused when paint only
         with self.lock:
-            order = self._draw(share, seed)
-            sid = self.log.start_session(
-                share,
-                None if share == 0 else int(seed or 0),
-                self.dseg_sha,
-                self.queue_sha,
-            )
-            self.session, self.share, self.seed, self.order = sid, share, seed, order
+            self.session = log.start_session(self.dseg_sha, self.queue_sha)
         return self._info()
 
     def resume(self) -> dict[str, Any]:
@@ -926,7 +870,7 @@ class Review:
         if not last:
             raise ValueError("no session in the log to resume")
         with self.lock:
-            self._resume(last[-1])
+            self.session = int(last[-1]["Session"])
         return self._info()
 
     def _info(self) -> dict[str, Any]:
@@ -939,8 +883,6 @@ class Review:
             return None
         return dict(
             id=self.session,
-            random_share=self.share,
-            seed=self.seed,
             n_random=sum(r["how"] == "random" for r in self.order),
             n_ranked=sum(r["how"] == "ranked" for r in self.order),
         )
@@ -989,11 +931,10 @@ class Review:
             cmd = shlex.join(self.regenerate_argv())
         except ValueError as exc:
             off = str(exc)
-        rows = self.order if self.session is not None else self._ranked()
         return dict(
             sites=[
                 self._row(r, st.get((r["i"], r["j"], r["k"]), "not shown"))
-                for r in rows
+                for r in self.order
             ],
             session=self.session_info(),
             classes=classes(self.hemi),
@@ -1858,7 +1799,8 @@ class Review:
     # -------------------------------------------------------------- regenerate
     def regenerate_argv(self) -> list[str]:
         """The regenerate command with its arguments (module docstring,
-        Regenerate): --uncorrected for a dseg made with it, no --edits for
+        Regenerate): --uncorrected for a dseg made with it, the queue's random
+        share and seed if it has random sites, no --edits for
         the standard edits file, --edits for
         another file with edits, --no-edits for another file that is not
         there. Raises ValueError if the dseg is not the one that the command
@@ -1876,6 +1818,9 @@ class Review:
         argv = [*self.regenerate_command, str(inp), "--root", str(root)]
         if not self.corrected:
             argv.append("--uncorrected")
+        if self.rows and self.side.get("RandomShare"):
+            argv += ["--random-share", str(self.side["RandomShare"])]
+            argv += ["--random-seed", str(self.side["RandomSeed"])]
         edits = self.edits.resolve()
         try:
             standard: Path | None = label_edits.standard_path(inp, self.hemi)
@@ -2208,14 +2153,7 @@ class Review:
         if path == "/review/session":
             if req.get("resume"):
                 return dict(session=self.resume())
-            if "random_share" not in req:
-                raise ValueError("give the random share (0 to 1)")
-            seed = req.get("seed")
-            return dict(
-                session=self.start(
-                    float(req["random_share"]), None if seed is None else int(seed)
-                )
-            )
+            return dict(session=self.start())
         if path == "/review/skip":
             return self.skip(str(req["site"]))
         if path == "/review/preview":
@@ -2366,7 +2304,6 @@ def for_white(
                 ) from exc
             print(f"review: none ({exc})", flush=True)
             return None
-    sites = a.sites is not None
     return Review(
         a.sites,
         a.log,
@@ -2374,7 +2311,6 @@ def for_white(
         dseg,
         labels,
         affine,
-        (lambda n, seed: read_random_sites(surf, n, seed)) if sites else None,
         surface=surf,
         echoes=echoes,
         editing=a.edits is not None,

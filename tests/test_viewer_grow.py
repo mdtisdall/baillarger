@@ -135,7 +135,6 @@ def grow_logged(files: dict[str, Path], tmp_path: Path, log: Path | None) -> VR.
         files["dseg"],
         lambda: np.asarray(nib.nifti1.load(files["dseg"]).dataobj),
         A,
-        None,
         echoes=write_echoes(tmp_path),
         grow_log=log,
     )

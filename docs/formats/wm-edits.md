@@ -100,10 +100,11 @@ A review session starts.
 |---|---|---|
 | `Session` | integer | The session's id: 1, 2, ... in the log |
 | `Time` | string | When it started |
-| `RandomShare` | number | The share of random sites that the reviewer chose at its start (0 to 1) |
-| `RandomSeed` | integer or null | The seed of the random sites (`wm-sites/1`, Random sites); null with no random sites |
 | `DsegSHA256` | string | The SHA-256 of the `desc-wmtopo_dseg.nii.gz` shown |
-| `QueueSHA256` | string | The SHA-256 of the queue file shown (`wm-sites/1`) |
+| `QueueSHA256` | string | The SHA-256 of the queue file shown (`wm-sites/1`). Its sidecar gives the share and the seed of its random sites |
+
+A log written before the queue file had the random sites also has `RandomShare`
+and `RandomSeed` here. They are not read.
 
 ### `shown` and `skipped`
 
