@@ -37,7 +37,8 @@ from baillarger.viewer.inflation import vertex_faces
 from sigma_steps import write_step
 
 #: the step number of each candidate in the shared surface directory
-STEPS = {"S0": 0, "S1-echo1": 1, "S1-echoes123": 2, "S2": 3, "S3-echoes23": 4, "S3-echoes123": 5}
+STEPS = {"S0": 0, "S1-echo1": 1, "S1-echoes123": 2, "S2": 3, "S3-echoes23": 4, "S3-echoes123": 5,
+         "S2c": 6, "S3c-echoes23": 7, "S3c-echoes123": 8}
 #: the band: voxels within this many voxels of the label's face
 BAND_VOX = 4.0
 #: the surface's disc: geodesic radius (mm)
@@ -68,6 +69,20 @@ def connected_outside(band_mask: np.ndarray, dark: np.ndarray, label_out: np.nda
     keep[0] = False
     out: np.ndarray = keep[lab]
     return out
+
+
+def connection_rule(phi: np.ndarray, band_mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
+    """The connection rule on a field's result (S2c, S3c; decided by the
+    planning session): every 6-connected piece of {φ < 0} that holds no voxel
+    beyond the band is made tissue (φ = |φ|). Returns the new field, the
+    voxels changed and the number of pieces changed."""
+    lab, n = ndi.label(phi < 0)
+    keep = np.zeros(n + 1, bool)
+    keep[np.unique(lab[~band_mask])] = True
+    keep[0] = True
+    changed = ~keep[lab]
+    out = np.where(changed, np.abs(phi), phi).astype(np.float32)
+    return out, changed, int(n + 1 - keep.sum())
 
 
 def outside_pieces(outside: np.ndarray) -> int:
@@ -197,55 +212,113 @@ def disc_share(s: Surface, d: Disc, box: PL.PatchBox, patch: np.ndarray) -> floa
 
 # ------------------------------------------------------------------ the outline figure
 
-COLOURS = {"S0": "cyan", "S1-echo1": "yellow", "S1-echoes123": "orange", "S2": "lime",
-           "S3-echoes23": "magenta", "S3-echoes123": "red"}
+COLOURS = {"S0": "cyan", "S1-echo1": "white", "S1-echoes123": "orange", "S2": "lime",
+           "S3-echoes23": "magenta", "S3-echoes123": "red", "S2c": "springgreen",
+           "S3c-echoes23": "violet", "S3c-echoes123": "salmon"}
+#: the patch outline's colour in every progress figure
+PATCH_COLOUR = "yellow"
+#: the planes of every progress figure: (axis, grid index); the three through
+#: the centre, then i = 614 (the sulcus open) and i = 598 (past its end)
+VIEW_PLANES = ((0, int(PL.CENTRE[0])), (1, int(PL.CENTRE[1])), (2, int(PL.CENTRE[2])), (0, 614), (0, 598))
+#: the figures show the patch's extent plus this margin (mm)
+VIEW_MARGIN_MM = 2.0
+
+
+def view_window(box: PL.PatchBox, patch: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The box indices (lo, hi inclusive) of the patch's extent plus VIEW_MARGIN_MM."""
+    idx = np.argwhere(patch)
+    m = np.ceil(VIEW_MARGIN_MM / np.asarray(box.vox)).astype(int)
+    lo = np.maximum(idx.min(0) - m, 0)
+    hi = np.minimum(idx.max(0) + m, np.asarray(box.shape) - 1)
+    return lo, hi
+
+
+@dataclass
+class ViewPlane:
+    """One plane of a progress figure: the index into a box array (cropped to
+    the window), the plane's two axes, their grid numbers and imshow extent."""
+
+    ax: int
+    grid: int
+    t: tuple
+    o: list[int]
+    X: np.ndarray
+    Y: np.ndarray
+    ext: list[float]
+    label: str
+
+
+def view_planes(box: PL.PatchBox, patch: np.ndarray, offsets_vox: tuple[int, ...] = (0,)) -> list[list[ViewPlane]]:
+    """The VIEW_PLANES in the window, one row per offset (voxels along each
+    plane's axis). A plane beyond the box is clipped to its last slice."""
+    lo, hi = view_window(box, patch)
+    names = "ijk"
+    rows = []
+    for off in offsets_vox:
+        row = []
+        for ax, g in VIEW_PLANES:
+            o = [d for d in range(3) if d != ax]
+            s = int(np.clip(g - box.lo[ax] + off, 0, box.shape[ax] - 1))
+            sl: list = [slice(lo[d], hi[d] + 1) for d in range(3)]
+            sl[ax] = s
+            X = np.arange(lo[o[0]], hi[o[0]] + 1) + box.lo[o[0]]
+            Y = np.arange(lo[o[1]], hi[o[1]] + 1) + box.lo[o[1]]
+            ext = [X[0] - 0.5, X[-1] + 0.5, Y[0] - 0.5, Y[-1] + 0.5]
+            row.append(ViewPlane(ax, s + int(box.lo[ax]), tuple(sl), o, X, Y, ext,
+                                 f"{names[ax]} = {s + int(box.lo[ax])}"))
+        rows.append(row)
+    return rows
+
+
+def draw_plane(p, v: ViewPlane, image: np.ndarray, patch: np.ndarray) -> None:  # type: ignore[no-untyped-def]
+    """The image (grey) and the patch outline (yellow) in one plane."""
+    im = image[v.t]
+    p.imshow(im.T, cmap="gray", origin="lower", extent=v.ext, vmin=0,
+             vmax=np.percentile(im, 99.5), interpolation="nearest")
+    pm = patch[v.t]
+    if pm.any() and not pm.all():
+        p.contour(v.X, v.Y, pm.T.astype(np.float32), [0.5], colors=PATCH_COLOUR, linewidths=1.0,
+                  linestyles="dashed")
+    names = "ijk"
+    p.set_xlabel(names[v.o[0]])
+    p.set_ylabel(names[v.o[1]])
 
 
 def outline_figure(box: PL.PatchBox, fields: dict[str, np.ndarray], path: Path, echo: int = 0,
                    offsets_mm: tuple[float, ...] = (0.0,), title: str = "") -> Path:
     """The φ = 0 outlines of the fields (by candidate name) over one echo
-    (0-based), in the three planes through the centre, shifted by each of
-    offsets_mm along the plane's normal axis (rows: offsets; columns: the
-    plane's axis i, j, k). Grid voxel numbers on the axes."""
+    (0-based), zoomed to the patch plus VIEW_MARGIN_MM, with the patch outline
+    (patch.nii.gz of the box's crop set, yellow dashed), in the VIEW_PLANES,
+    each shifted by offsets_mm along its axis (rows: offsets). Grid voxel
+    numbers on the axes."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-
-    names = "ijk"
-    c = box.centre
-    nr = len(offsets_mm)
-    fig, axs = plt.subplots(nr, 3, figsize=(21, 7 * nr), squeeze=False)
-    for r, off in enumerate(offsets_mm):
-        for ax in range(3):
-            o = [d for d in range(3) if d != ax]
-            s = int(np.clip(c[ax] + round(off / box.vox[ax]), 0, box.shape[ax] - 1))
-            sl: list = [slice(None)] * 3
-            sl[ax] = s
-            t = tuple(sl)
-            ext = [box.lo[o[0]] - 0.5, box.lo[o[0]] + box.shape[o[0]] - 0.5,
-                   box.lo[o[1]] - 0.5, box.lo[o[1]] + box.shape[o[1]] - 0.5]
-            X = np.arange(box.shape[o[0]]) + box.lo[o[0]]
-            Y = np.arange(box.shape[o[1]]) + box.lo[o[1]]
-            p = axs[r, ax]
-            im = box.echoes[echo][t]
-            p.imshow(im.T, cmap="gray", origin="lower", extent=ext, vmin=0,
-                     vmax=np.percentile(im, 99.5), interpolation="nearest")
-            for k, (name, phi) in enumerate(fields.items()):
-                f = phi[t]
-                if (f > 0).any() and (f <= 0).any():
-                    p.contour(X, Y, f.T, [0.0], colors=COLOURS.get(name, f"C{k}"), linewidths=0.8)
-            p.set_title(f"echo {echo + 1}, {names[ax]} = {s + box.lo[ax]} ({off:+.1f} mm)", fontsize=10)
-            p.set_xlabel(names[o[0]])
-            p.set_ylabel(names[o[1]])
     from matplotlib.lines import Line2D
 
+    patch = PL.patch_mask(box)
+    nr, nc = len(offsets_mm), len(VIEW_PLANES)
+    fig, axs = plt.subplots(nr, nc, figsize=(5.2 * nc, 5.2 * nr), squeeze=False)
+    for r, off in enumerate(offsets_mm):
+        row = [view_planes(box, patch, (int(round(off / box.vox[ax])),))[0][c]
+               for c, (ax, _) in enumerate(VIEW_PLANES)]
+        for c, v in enumerate(row):
+            p = axs[r, c]
+            draw_plane(p, v, box.echoes[echo], patch)
+            for k, (name, phi) in enumerate(fields.items()):
+                f = phi[v.t]
+                if (f > 0).any() and (f <= 0).any():
+                    p.contour(v.X, v.Y, f.T, [0.0], colors=COLOURS.get(name, f"C{k}"), linewidths=0.9)
+            p.set_title(f"echo {echo + 1}, {v.label} ({off:+.1f} mm)", fontsize=9)
     axs[0, 0].legend(handles=[Line2D([], [], color=COLOURS.get(n, f"C{k}"), label=n)
-                              for k, n in enumerate(fields)], loc="upper right", fontsize=8)
-    fig.suptitle(title or "surface outlines (φ = 0)", fontsize=12)
-    plt.tight_layout()
+                              for k, n in enumerate(fields)]
+                     + [Line2D([], [], color=PATCH_COLOUR, ls="--", label="patch")],
+                     loc="upper right", fontsize=7)
+    fig.suptitle(title or "surface outlines (φ = 0)", fontsize=11)
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    plt.savefig(path, dpi=70)
+    plt.savefig(path, dpi=80)
     plt.close()
     return path
