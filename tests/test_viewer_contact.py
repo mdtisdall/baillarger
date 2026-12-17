@@ -117,6 +117,66 @@ def test_a_handle_site_gives_its_wall(review: VR.Review) -> None:
     assert s["beyond"] == ["outside"]
 
 
+def test_the_sites_at_an_excision_are_last(
+    surf: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An excised voxel in the tunnel: the fill site, first without a map, comes
+    after the cut site, each with its own wall, and the pane marks it."""
+    table = WS.sites_paths(surf)["table"]
+    before, side = WS.read_sites(table)
+    assert "ExcisionSites" not in side and {r["excised"] for r in before} == {None}
+    m = np.zeros(phantom().shape, np.uint8)
+    m[8, 10, 9] = 1
+    emap = tmp_path / "map.nii.gz"
+    nib.save(nib.nifti1.Nifti1Image(m, AFF), emap)
+    monkeypatch.setattr(WS, "excision_map", lambda labels: emap)
+    p = WS.write_sites(surf, tmp_path / "out")
+    rows, side = WS.read_sites(p["table"])
+    at = [bool(r["excised"]) for r in rows]
+    assert at == sorted(at) and side["ExcisionSites"] == sum(at) > 0
+    assert str(emap) in side["Sources"]
+
+    def key(r: dict[str, Any]) -> tuple[int, ...]:
+        return r["i"], r["j"], r["k"]
+
+    # the same sites, each part in the order without the map
+    old = [key(r) for r in before]
+    near = {key(r) for r in rows if r["excised"]}
+    want = [v for v in old if v not in near] + [v for v in old if v in near]
+    assert [key(r) for r in rows] == want
+    moves = [r["move"] for r in rows if r["kind"] == "contact-handle"]
+    assert moves == ["cut", "fill"]
+    lab = np.asarray(
+        nib.nifti1.load(
+            surf.with_name("sub-T01_ses-S1_desc-wmtopo_dseg.nii.gz")
+        ).dataobj
+    )
+    walls = WS.read_walls(p["table"])
+    for r in rows:
+        if r["kind"] == "contact-handle":
+            w = walls["index"][walls["site"] == r["rank"]]
+            assert len(w) == r["wall"]
+            assert set(lab.flat[w]) == {42 if r["move"] == "fill" else 41}
+    # a table written before the column is read
+    lines = [x.rsplit("\t", 1)[0] for x in p["table"].read_text().splitlines()]
+    p["table"].write_text("\n".join(lines) + "\n")
+    assert WS.read_sites(p["table"])[0] == [dict(r, excised=None) for r in rows]
+    # a map on another grid is refused
+    nib.save(nib.nifti1.Nifti1Image(m[1:], AFF), emap)
+    with pytest.raises(ValueError, match="grid"):
+        WS.write_sites(surf, tmp_path / "out")
+
+
+def test_the_pane_marks_a_site_at_an_excision(review: VR.Review) -> None:
+    rv = review
+    s = site(rv, "contact-handle")
+    assert s["excised"] is None
+    (r,) = [r for r in rv.order if VR.site_id((r["i"], r["j"], r["k"])) == s["id"]]
+    r["excised"] = 3
+    (row,) = [x for x in rv.queue()["sites"] if x["id"] == s["id"]]
+    assert row["excised"] == 3 and rv.next(s["id"])["site"]["excised"] == 3
+
+
 def test_the_walls_close_every_handle_and_undo_opens_them(review: VR.Review) -> None:
     rv = review
     assert CS.contact_handles(rv.labels(), "R") == 2

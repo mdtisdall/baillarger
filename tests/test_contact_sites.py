@@ -173,7 +173,7 @@ def test_a_corrected_surface_has_no_contact_sites(surf: dict[bool, Path]) -> Non
     assert not [r for r in rows if r["kind"].startswith("contact-")]
     assert "ContactHandles" not in side and not len(WS.read_walls(p["table"]))
     # a table written before the contact's columns is read
-    n = len(WS.COLUMNS) - 4
+    n = len(WS.COLUMNS) - 5
     old = ["\t".join(x.split("\t")[:n]) for x in p["table"].read_text().splitlines()]
     p["table"].write_text("\n".join(old) + "\n")
     again, _ = WS.read_sites(p["table"])

@@ -134,13 +134,31 @@ the nearest voxel. A voxel names its site in the
 answer log (`wm-edits/1`), so a contact site whose voxel another site has takes
 the nearest voxel that no site has.
 
+## Excisions
+
+The cut faces of a specimen are ragged, so most of the sites can be at them. On
+the first hemisphere (INDD121850, R, without the topology correction and with no
+label edits), 977 of the 1,193 sites were, but only about 6% of the contact.
+
+If the input labels (the first source of the segmentation) are an excised aseg
+(`desc-excised_dseg`) with the excision map of the same run next to it
+(`desc-excisions_mask`, `wm-excisions/1`), each site has the number of excised
+voxels near it (`excised`). The sites with one or more are last in the queue.
+None is left out. An override site keeps its place, because it is about the
+user's own edits. A map of another run than the labels is an error.
+
+With no map, the queue does not say which sites are at a cut face. Only an aseg
+that gives excisions a tissue label has a map.
+
 ## The table
 
 Tab-separated, with a header row, one row per site, in queue order: the
 override sites (by fix id), then the contact's sites (the handles, the pieces,
 the border loops), then the misfacing sites (in their order,
 below), then the crease sites (in their order, below), then the handle-fix
-sites (larger walls first; ties: by fix id). An empty value is `n/a`.
+sites (larger walls first; ties: by fix id). With an excision map, the sites at
+an excision come after all of these, in the same order (Excisions). An empty
+value is `n/a`.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -163,9 +181,10 @@ sites (larger walls first; ties: by fix id). An empty value is `n/a`.
 | `length_mm` | number or `n/a` | `contact-piece`, `contact-border`: the length of the border (mm, 3 decimals) |
 | `area_mm2` | number or `n/a` | `contact-piece`: the area (mm², 3 decimals) |
 | `beyond` | string or `n/a` | `contact-piece`, `contact-border`: the labels on the other side of the border, the commonest first, with commas: the labels outside the mask at the triangles next to it. `n/a` for a closed piece, which has no border |
+| `excised` | integer or `n/a` | The excised voxels within `ExcisionVoxels` (a cube) of the centre voxel (Excisions); `n/a` with no excision map |
 
-A table written before the last four columns does not have them;
-`baillarger.wm_sites.read_sites` gives them as `n/a`.
+A table written before the last column, or before the last five, does not have
+them; `baillarger.wm_sites.read_sites` gives them as `n/a`.
 
 For a fix site, the centre voxel is the fix table's `i`, `j`, `k`. For a
 crease site, it is the tip; its measures are taken there.
@@ -209,7 +228,7 @@ are `n/a`. The rows are in the order of the draw.
 |---|---|---|---|
 | `SpecVersion` | string | yes | `wm-sites/1` |
 | `Description` | string | yes | What the files are |
-| `Sources` | array of strings | yes | The white surface's `.surf.gii` and `.dat`, the corrected segmentation and its fixes image, then (if there) the fix table (absolute paths) |
+| `Sources` | array of strings | yes | The white surface's `.surf.gii` and `.dat`, the corrected segmentation and its fixes image, then (if there) the fix table and the excision map (absolute paths) |
 | `SourcesSHA256` | object | yes | SHA-256 of each source, by path (the segmentation's is the `DecidedAgainst` of answers decided on these sites) |
 | `Provenance` | object | yes | `Created` (ISO 8601), `Function`, `Version` (baillarger), `Commit`, `Dirty` |
 | `Hemisphere` | string | yes | `R` or `L` |
@@ -225,6 +244,8 @@ are `n/a`. The rows are in the order of the draw.
 | `CoreVoxels` | integer | yes | Half-side of the cube in which thickness and gap are read |
 | `MinWallVoxels` | integer | yes | The smallest wall of a `handle-fix` site |
 | `SitesByKind` | object | yes | Rows of the table, by kind |
+| `ExcisionVoxels` | integer | no | Half-side of the cube in which excised voxels are counted. Not there with no excision map |
+| `ExcisionSites` | integer | no | Rows of the table with `excised` above 0. Not there with no excision map |
 | `WallsFile` | string | no | The name of the walls' file, next to the table |
 | `ContactHandles` | integer | no | The handles of the contact, all pieces together. Not there for a corrected segmentation |
 | `ContactHandlesLeft` | integer | no | The handles of the contact when the walls of all the `contact-handle` sites are applied. Not there for a corrected segmentation |
