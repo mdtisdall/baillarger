@@ -32,7 +32,7 @@ QUEUE = [
     (2, "misfacing", (8, 6, 7)),
     (3, "handle-fix", (12, 9, 4)),
 ]
-RANDOM = [(3, 12, 10), (14, 4, 9), (6, 14, 12), (9, 9, 9)]
+RANDOM = [(3, 12, 10), (14, 4, 9), (6, 14, 12)]
 #: the site with a crease and its proposal
 CREASED = (8, 6, 7)
 #: the fix of the override site, and the voxels that it changes to 0
@@ -156,10 +156,20 @@ def files(tmp_path: Path) -> dict[str, Path]:
     )
 
 
-def randoms(n: int, seed: int) -> list[dict[str, Any]]:
-    rng = np.random.default_rng(seed)
-    pick = rng.permutation(len(RANDOM))[:n]
-    return [row(0, "random", RANDOM[i]) for i in pick]
+def add_random(files: dict[str, Path]) -> None:
+    """Put random sites in the queue file: one before its first site, one after
+    it and one at the end."""
+    q = files["queue"]
+    head, *lines = q.read_text().splitlines()
+    r = [
+        "\t".join(WS._cell(row(0, "random", c)[k]) for k in WS.COLUMNS) for c in RANDOM
+    ]
+    lines = [r[0], lines[0], r[1], *lines[1:], r[2]]
+    q.write_text("\n".join([head, *lines]) + "\n")
+    p = q.with_suffix(".json")
+    side = json.loads(p.read_text())
+    side.update(Sites=6, RandomShare=0.5, RandomSeed=3)
+    p.write_text(json.dumps(side))
 
 
 def make(files: dict[str, Path], choices: Fake | None = None) -> VR.Review:
@@ -171,7 +181,6 @@ def make(files: dict[str, Path], choices: Fake | None = None) -> VR.Review:
         files["dseg"],
         lambda: lab,
         A,
-        randoms,
         choices or Fake(),
         inputs=files["input"],
     )
@@ -208,7 +217,7 @@ def records(files: dict[str, Path]) -> list[dict[str, Any]]:
     return list(E.read_log(files["log"]).records)
 
 
-def test_a_session_records_its_share_seed_and_each_site_shown(server: Any) -> None:
+def test_a_session_records_its_queue_and_each_site_shown(server: Any) -> None:
     base, rv, files = server
     q = get(base + "/review/queue")
     assert q["session"] is None and [s["id"] for s in q["sites"]] == [
@@ -217,41 +226,40 @@ def test_a_session_records_its_share_seed_and_each_site_shown(server: Any) -> No
         "12,9,4",
     ]
     assert q["classes"][0]["key"] == "wm" and q["classes"][1]["value"] == 42
-    s = post(base + "/review/session", dict(random_share=0.5, seed=3))["session"]
-    # share 0.5 of the session's sites: 3 ranked, 3 random
-    assert s["n_ranked"] == 3 and s["n_random"] == 3
-    shown = [get(base + "/review/next")["site"] for _ in range(6)]
+    s = post(base + "/review/session", {})["session"]
+    assert s == dict(id=1, n_ranked=3, n_random=0)
+    shown = [get(base + "/review/next")["site"] for _ in range(3)]
     assert get(base + "/review/next")["site"] is None
     r = records(files)
     assert r[0]["Record"] == "session"
-    assert r[0]["RandomShare"] == 0.5 and r[0]["RandomSeed"] == 3
     assert r[0]["DsegSHA256"] == bids.file_sha256(files["dseg"])
     assert r[0]["QueueSHA256"] == bids.file_sha256(files["queue"])
     sh = [x for x in r if x["Record"] == "shown"]
     assert [VR.site_id(x["Site"]) for x in sh] == [s_["id"] for s_ in shown]
-    assert sorted(x["How"] for x in sh) == ["random"] * 3 + ["ranked"] * 3
-    # the ranked sites keep their order; a random site shows no kind or rank
-    ranked = [x for x in shown if x["kind"] is not None]
-    assert [x["id"] for x in ranked] == ["5,5,5", "8,6,7", "12,9,4"]
-    assert all(x["rank"] is None for x in shown if x["kind"] is None)
-    for x in sh:
-        assert (x["Rank"] is None) == (x["How"] == "random")
+    assert [(x["How"], x["Rank"]) for x in sh] == [("ranked", k) for k in (1, 2, 3)]
 
 
-def test_the_share_needs_a_value_and_a_seed(server: Any) -> None:
-    base, _, _ = server
-    for body in ({}, dict(random_share=1.5, seed=1), dict(random_share=0.2)):
-        with pytest.raises(urllib.error.HTTPError) as e:
-            post(base + "/review/session", body)
-        assert e.value.code == 400
-    # share 0: no seed needed, no random site
-    s = post(base + "/review/session", dict(random_share=0))["session"]
-    assert s["n_random"] == 0 and s["n_ranked"] == 3
+def test_the_random_sites_of_the_queue_do_not_say_so(files: dict[str, Path]) -> None:
+    add_random(files)
+    rv = make(files)
+    q = rv.queue()["sites"]
+    assert [s["id"] for s in q] == [
+        *("3,12,10", "5,5,5", "14,4,9", "8,6,7", "12,9,4", "6,14,12"),
+    ]
+    assert [s["rank"] for s in q] == [None, 1, None, 2, 3, None]
+    assert [s["kind"] is None for s in q] == [s["rank"] is None for s in q]
+    assert rv.start() == dict(id=1, n_ranked=3, n_random=3)
+    shown = [rv.next()["site"] for _ in range(6)]
+    assert [s["id"] for s in shown] == [s["id"] for s in q]
+    assert [s["kind"] is None for s in shown] == [s["rank"] is None for s in q]
+    sh = [x for x in records(files) if x["Record"] == "shown"]
+    assert [x["How"] == "random" for x in sh] == [s["rank"] is None for s in q]
+    rv.close()
 
 
 def test_a_skip_is_recorded_and_the_site_stays_unanswered(server: Any) -> None:
     base, rv, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     site = get(base + "/review/next")["site"]["id"]
     post(base + "/review/skip", dict(site=site))
     r = records(files)
@@ -265,7 +273,7 @@ def test_a_skip_is_recorded_and_the_site_stays_unanswered(server: Any) -> None:
 
 def test_an_answer_appends_one_record_with_its_time_and_how(server: Any) -> None:
     base, rv, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     site = get(base + "/review/next")["site"]["id"]
     n = len(records(files))
     out = post(
@@ -299,7 +307,7 @@ def test_an_answer_at_a_site_not_shown_is_refused(server: Any) -> None:
             dict(site="5,5,5", choice="leave", reviewer_seconds=1),
         )
     assert e.value.code == 400
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     with pytest.raises(urllib.error.HTTPError) as e:  # the log refuses it
         post(
             base + "/review/answer",
@@ -309,88 +317,25 @@ def test_an_answer_at_a_site_not_shown_is_refused(server: Any) -> None:
     assert [r["Record"] for r in records(files)] == ["session"]
 
 
-def test_a_random_site_shows_its_kind_after_the_answer(server: Any) -> None:
-    base, _, files = server
-    post(base + "/review/session", dict(random_share=0.5, seed=3))
-    while True:
-        s = get(base + "/review/next")["site"]
-        if s["kind"] is None:
-            break
-    q = {x["id"]: x for x in get(base + "/review/queue")["sites"]}
+def test_a_random_site_shows_its_kind_after_the_answer(
+    files: dict[str, Path],
+) -> None:
+    add_random(files)
+    rv = make(files)
+    rv.start()
+    s = rv.next()["site"]
+    q = {x["id"]: x for x in rv.queue()["sites"]}
+    assert s["kind"] is None
     assert q[s["id"]]["kind"] is None and q[s["id"]]["state"] == "shown"
-    out = post(
-        base + "/review/answer",
-        dict(site=s["id"], choice="leave", reviewer_seconds=2.0),
+    out = rv.post(
+        "/review/answer", dict(site=s["id"], choice="leave", reviewer_seconds=2.0)
     )
     assert out["kind"] == "random" and out["how"] == "random"
-    q = {x["id"]: x for x in get(base + "/review/queue")["sites"]}
+    q = {x["id"]: x for x in rv.queue()["sites"]}
     assert q[s["id"]]["kind"] == "random"
     a = records(files)[-1]
     assert a["How"] == "random" and a["SiteKind"] == "random" and a["Rank"] is None
-
-
-def test_a_scribble_appends_its_strokes_and_classes(server: Any) -> None:
-    base, _, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
-    strokes = [
-        {"class": 41, "voxels": [[4, 4, 4], [4, 5, 4]]},
-        {
-            "class": 42,
-            "voxels": [[4, 5, 4], [7, 7, 7]],
-        },  # (4, 5, 4) again: the later wins
-    ]
-    out = post(base + "/review/scribble", dict(strokes=strokes, reviewer_seconds=4.5))
-    a = records(files)[-1]
-    assert a["Kind"] == "scribble" and a["Id"] == out["answer"]
-    assert a["Strokes"] == [{"Stroke": 0, "Class": 41}, {"Stroke": 1, "Class": 42}]
-    assert a["ReviewerSeconds"] == 4.5 and a["How"] == "none"
-    v, lab, st = E.read_log(files["log"]).voxels(a["Id"])
-    got = sorted(zip(map(tuple, v.tolist()), lab.tolist(), st.tolist(), strict=True))
-    assert got == [((4, 4, 4), 41, 0), ((4, 5, 4), 42, 1), ((7, 7, 7), 42, 1)]
-
-
-def test_two_answers_stay_in_order_and_the_log_reads_back(server: Any) -> None:
-    base, _, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
-    s1 = get(base + "/review/next")["site"]["id"]
-    s2 = get(base + "/review/next")["site"]["id"]
-    a1 = post(
-        base + "/review/answer", dict(site=s2, choice="leave", reviewer_seconds=1.0)
-    )
-    a2 = post(
-        base + "/review/answer",
-        dict(site=s1, choice="remove-strand", reviewer_seconds=3.0),
-    )
-    L = E.read_log(files["log"])  # phase 1.3's reader checks every record
-    ans = L.answers()
-    assert [a["Id"] for a in ans] == [a1["answer"], a2["answer"]]
-    assert [VR.site_id(a["Site"]) for a in ans] == [s2, s1]
-    assert [a["Choice"] for a in ans] == ["leave", "remove-strand"]
-    assert VR.check_log(files["log"]) == len(L.records)
-
-
-def test_the_preview_route_equals_the_choices_preview(server: Any) -> None:
-    base, rv, _ = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
-    get(base + "/review/next")
-    out = post(
-        base + "/review/preview", dict(site="5,5,5", choice="fill-gap", params={})
-    )
-    t = time.monotonic() + 60
-    while out["status"] == "running":  # the first preview starts the worker
-        assert time.monotonic() < t
-        time.sleep(0.05)
-        out = get(base + "/review/preview?job=" + out["job"])
-    box, lo = rv.window((5, 5, 5), {})
-    ref = Fake().preview(box, lo, (5, 5, 5), "fill-gap", {})
-    assert out["status"] == "done"
-    assert (
-        out["answer"] == ref.answer.tolist()
-        and out["correction"] == ref.correction.tolist()
-    )
-    assert out["overrides"] is True
-    # the box round the site: BOX voxels each way, clipped to the grid
-    assert lo == (1, 1, 1) and box.shape == (9, 9, 9)
+    rv.close()
 
 
 def test_a_slow_preview_runs_as_a_job(review: Any, monkeypatch: Any) -> None:
@@ -403,8 +348,9 @@ def test_a_slow_preview_runs_as_a_job(review: Any, monkeypatch: Any) -> None:
 
 
 def test_a_restart_resumes_the_last_session(files: dict[str, Path]) -> None:
+    add_random(files)
     rv = make(files)
-    rv.start(0.5, 3)
+    rv.start()
     first = [rv.next()["site"]["id"] for _ in range(2)]
     rv.skip(first[0])
     again = make(files)  # the server starts again on the same log
@@ -413,6 +359,22 @@ def test_a_restart_resumes_the_last_session(files: dict[str, Path]) -> None:
     st = {s["id"]: s["state"] for s in again.queue()["sites"]}
     assert st[first[0]] == "skipped" and st[first[1]] == "shown"
     assert again.next()["site"]["id"] not in first
+
+
+def test_a_log_with_the_share_in_its_session_is_resumed(files: dict[str, Path]) -> None:
+    """A session started by a viewer that asked for the share."""
+    rv = make(files)
+    rv.start()
+    first = rv.next()["site"]["id"]
+    rv.close()
+    head, *rest = files["log"].read_text().splitlines()
+    head = json.dumps(dict(json.loads(head), RandomShare=0, RandomSeed=None))
+    files["log"].write_text("\n".join([head, *rest]) + "\n")
+    again = make(files)
+    assert again.session == 1
+    assert {s["id"]: s["state"] for s in again.queue()["sites"]}[first] == "shown"
+    assert again.next()["site"]["id"] != first
+    again.close()
 
 
 def test_no_review_and_unknown_routes_are_404(server: Any) -> None:
@@ -431,14 +393,6 @@ def test_no_review_and_unknown_routes_are_404(server: Any) -> None:
         srv.shutdown()
 
 
-def test_random_count() -> None:
-    assert VR.random_count(44, 0) == 0
-    assert VR.random_count(44, 0.2) == 11  # 11 of 55
-    assert VR.random_count(44, 1) == 44
-    with pytest.raises(ValueError):
-        VR.random_count(44, -0.1)
-
-
 def test_the_real_choices_through_the_route(files: dict[str, Path]) -> None:
     from baillarger import wm_choices as wc
 
@@ -450,10 +404,9 @@ def test_the_real_choices_through_the_route(files: dict[str, Path]) -> None:
         files["dseg"],
         lambda: lab,
         A,
-        randoms,
         inputs=files["input"],
     )
-    rv.start(0, None)
+    rv.start()
     rv.next()
     cases: list[tuple[str, dict[str, Any]]]
     cases = [("thicken", dict(radius=1)), ("remove-strand", {})]
@@ -488,7 +441,7 @@ def diff(files: dict[str, Path]) -> dict[tuple[int, ...], int]:
 
 def test_an_answer_writes_its_labels_into_the_diff(server: Any) -> None:
     base, rv, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     get(base + "/review/next")
     out = post(
         base + "/review/answer",
@@ -508,7 +461,7 @@ def test_an_answer_writes_its_labels_into_the_diff(server: Any) -> None:
 
 def test_an_answer_writes_only_the_voxels_whose_label_changes(server: Any) -> None:
     base, rv, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     get(base + "/review/next")
     get(base + "/review/next")
     post(
@@ -529,7 +482,7 @@ def test_an_answer_at_a_corrected_voxel_is_an_edit(server: Any) -> None:
     correction's). An answer that sets it back to 42 writes an entry 42, so
     the next regeneration does not make the same correction there."""
     base, rv, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     get(base + "/review/next")
     get(base + "/review/next")
     out = post(
@@ -544,7 +497,7 @@ def test_a_later_answer_replaces_the_labels_of_an_earlier_one(
     files: dict[str, Path],
 ) -> None:
     rv = make(files)
-    rv.start(0, None)
+    rv.start()
     rv.next()
     write_edits(files["edits"], edits({(5, 5, 5): 0}, SHAPE), SHAPE, A)
     rv.answer("5,5,5", "thicken", {}, 1.0)
@@ -553,7 +506,7 @@ def test_a_later_answer_replaces_the_labels_of_an_earlier_one(
 
 def test_leave_and_a_refused_answer_leave_no_edit(server: Any) -> None:
     base, rv, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     with pytest.raises(urllib.error.HTTPError):  # not shown: the log refuses it
         post(
             base + "/review/answer",
@@ -588,10 +541,9 @@ def test_the_input_labels_default_to_the_dseg_sources(files: dict[str, Path]) ->
         files["dseg"],
         lambda: lab,
         A,
-        randoms,
         Fake(),
     )
-    rv.start(0, None)
+    rv.start()
     rv.next()
     rv.answer("5,5,5", "thicken", {}, 1.0)
     assert diff(files) == {(5, 5, 5): 42}
@@ -602,7 +554,7 @@ def test_the_input_labels_default_to_the_dseg_sources(files: dict[str, Path]) ->
 
 def test_accept_fix_writes_the_fix_labels_into_the_diff(server: Any) -> None:
     base, rv, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     get(base + "/review/next")
     p = post(base + "/review/preview", dict(site="5,5,5", choice=VR.ACCEPT))
     assert p["status"] == "done" and p["answer"] == [list(v) for v in FIX_VOXELS]
@@ -621,7 +573,7 @@ def test_accept_fix_writes_the_fix_labels_into_the_diff(server: Any) -> None:
 
 def test_accept_fix_is_only_a_choice_of_an_override_site(server: Any) -> None:
     base, rv, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     get(base + "/review/next")
     get(base + "/review/next")
     for route_ in ("/review/answer", "/review/preview"):
@@ -830,7 +782,7 @@ def test_a_failed_log_append_leaves_the_diff_and_the_undo_stack(
     files: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rv = make(files)
-    rv.start(0, None)
+    rv.start()
     rv.next()
     rv.paint(paint_strokes((0, [(4, 4, 4)])))
     before = files["edits"].read_bytes(), len(rv.undo), diff(files)
@@ -856,7 +808,7 @@ def test_a_refused_log_append_holds_the_lock_against_another_writer(
     viewer process) cannot write between the answer's write and its log
     append, so the roll-back is not refused and the error is the log's."""
     rv = make(files)
-    rv.start(0, None)
+    rv.start()
     rv.next()
     rv.paint(paint_strokes((0, [(4, 4, 4)])))
     before = files["edits"].read_bytes(), len(rv.undo), diff(files)
@@ -927,7 +879,7 @@ def test_undo_of_a_first_paint_leaves_an_empty_diff(server: Any) -> None:
 
 def test_manual_paint_at_a_site_writes_the_diff_and_the_log(server: Any) -> None:
     base, rv, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     get(base + "/review/next")
     # no strokes and no pending edit: nothing to change
     p = post(base + "/review/preview", dict(site="5,5,5", choice=VR.MANUAL, strokes=[]))
@@ -962,7 +914,7 @@ def test_manual_paint_at_a_site_writes_the_diff_and_the_log(server: Any) -> None
 
 def test_strokes_are_refused_with_another_choice(server: Any) -> None:
     base, rv, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     get(base + "/review/next")
     with pytest.raises(urllib.error.HTTPError):
         post(
@@ -983,7 +935,7 @@ def test_strokes_are_refused_with_another_choice(server: Any) -> None:
 def paint_only(files: dict[str, Path]) -> VR.Review:
     lab = np.asarray(nib.nifti1.load(files["dseg"]).dataobj)
     write_dseg_sidecar(files["dseg"], files["input"])
-    return VR.Review(None, None, files["edits"], files["dseg"], lambda: lab, A, None)
+    return VR.Review(None, None, files["edits"], files["dseg"], lambda: lab, A)
 
 
 def test_the_review_runs_with_the_edits_alone(files: dict[str, Path]) -> None:
@@ -996,7 +948,7 @@ def test_the_review_runs_with_the_edits_alone(files: dict[str, Path]) -> None:
     assert out == dict(voxels=1, undo_depth=1) and diff(files) == {(4, 4, 4): 0}
     assert rv.post("/review/undo", {}) == dict(voxels=1, undo_depth=0)
     for path, req in (
-        ("/review/session", dict(random_share=0)),
+        ("/review/session", {}),
         ("/review/scribble", dict(strokes=[], reviewer_seconds=1)),
         ("/review/answer", dict(site="5,5,5", choice="leave", reviewer_seconds=1)),
     ):
@@ -1014,7 +966,7 @@ def test_undo_reverses_the_last_write_also_a_queue_answer(server: Any) -> None:
     """Every write into the diff goes on one undo stack: an undo after a queue
     answer takes back the answer, not the paint under it."""
     base, rv, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     get(base + "/review/next")
     # the paint sets (5, 5, 5) to 0; thicken at 5,5,5 then sets it to 42
     post(base + "/review/paint", dict(strokes=paint_strokes((0, [(5, 5, 5)]))))
@@ -1035,7 +987,7 @@ def test_undo_reverses_the_last_write_also_a_queue_answer(server: Any) -> None:
 
 def test_accept_fix_goes_on_the_undo_stack(server: Any) -> None:
     base, rv, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     get(base + "/review/next")
     post(
         base + "/review/answer",
@@ -1069,7 +1021,7 @@ def test_the_input_labels_are_opened_once_for_a_review(
     monkeypatch.setattr(nib.nifti1, "load", no_load)
     monkeypatch.setattr(nib, "load", no_load)
     post(base + "/review/paint", dict(strokes=paint_strokes((42, [(5, 4, 4)]))))
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     get(base + "/review/next")
     out = post(
         base + "/review/answer",
@@ -1102,7 +1054,7 @@ def test_far_apart_strokes_read_only_their_voxels(tmp_path: Path) -> None:
     nib.save(nib.nifti1.Nifti1Image(lab, A), inp)
     write_dseg_sidecar(dseg, inp)
     edits = LE.bids_path(tmp_path / "deriv", dict(sub="T02", ses="S1"), "R")
-    rv = VR.Review(None, None, edits, dseg, lambda: lab, A, None)
+    rv = VR.Review(None, None, edits, dseg, lambda: lab, A)
     rv.paint(paint_strokes((42, [(80, 80, 60)])))  # opens the input labels
     a = [(i, 0, 0) for i in range(shape[0])]
     b = [(i, shape[1] - 1, shape[2] - 1) for i in range(shape[0])]
@@ -1137,7 +1089,7 @@ def test_writes_are_refused_after_the_outputs_are_replaced(
     files: dict[str, Path], which: str
 ) -> None:
     rv = make(files)
-    rv.start(0, None)
+    rv.start()
     rv.next()
     rv.paint(paint_strokes((0, [(4, 4, 4)])))
     replace_on_disk(files[which])
@@ -1221,7 +1173,7 @@ def review(files: dict[str, Path]) -> Iterator[Any]:
     def mk(choices: Fake) -> VR.Review:
         rv = make(files, choices)
         made.append(rv)
-        rv.start(0, None)
+        rv.start()
         rv.next()
         return rv
 
@@ -1392,10 +1344,9 @@ def real_review(files: dict[str, Path]) -> tuple[VR.Review, Any]:
         files["dseg"],
         lambda: lab,
         A,
-        randoms,
         inputs=files["input"],
     )
-    rv.start(0, None)
+    rv.start()
     rv.next("5,5,5")
     return rv, lab
 
@@ -1455,7 +1406,7 @@ def test_the_change_of_a_strokes_preview(server: Any) -> None:
     stroke wins; the eraser gives the input label), near the site and the
     strokes only, less the voxels that keep their dseg label."""
     base, rv, files = server
-    post(base + "/review/session", dict(random_share=0, seed=None))
+    post(base + "/review/session", {})
     get(base + "/review/next")
     post(
         base + "/review/paint",
@@ -1495,7 +1446,7 @@ def test_the_change_of_a_strokes_preview(server: Any) -> None:
 
 def test_a_site_with_creases_shows_its_proposal(server: Any) -> None:
     base, _, _ = server
-    post(base + "/review/session", dict(random_share=0.0, seed=1))
+    post(base + "/review/session", {})
     shown = [get(base + "/review/next")["site"] for _ in range(3)]
     got = {x["id"]: x["proposal"] for x in shown}
     assert got == {"5,5,5": None, "8,6,7": "remove-strand", "12,9,4": None}

@@ -15,7 +15,7 @@ import nibabel as nib
 import numpy as np
 import pytest
 from test_viewer_regenerate import bids_files
-from test_viewer_review import A, Fake, diff, files, paint_strokes, randoms
+from test_viewer_review import A, Fake, diff, files, paint_strokes
 
 from baillarger.bids import sidecar_path
 from baillarger.viewer import review as VR
@@ -48,7 +48,6 @@ def off(bids_files: dict[str, Path]) -> Iterator[tuple[VR.Review, dict[str, Path
         f["dseg"],
         labels(f),
         A,
-        randoms,
         Fake(),
         inputs=f["input"],
         editing=False,
@@ -91,7 +90,7 @@ def test_without_edits_a_paint_an_answer_and_an_undo_are_refused(
     off: tuple[VR.Review, dict[str, Path]],
 ) -> None:
     rv, f = off
-    rv.start(0, None)
+    rv.start()
     rv.next()
     n_log = len(read_log(f["log"]).records)
     calls: list[Callable[[], Any]] = [
@@ -113,7 +112,7 @@ def test_the_reads_work_with_editing_off(
     off: tuple[VR.Review, dict[str, Path]],
 ) -> None:
     rv, f = off
-    rv.start(0, None)
+    rv.start()
     rv.next()
     assert rv.get("/review/pending", {}) == dict(voxels=[], labels=[])
     p = rv.post("/review/preview", dict(site="5,5,5", choice="thicken", params={}))

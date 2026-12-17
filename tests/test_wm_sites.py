@@ -227,10 +227,58 @@ def test_random_sites_clip_into_the_grid() -> None:
     assert (row["i"], row["j"], row["k"]) == (0, 3, 4)
 
 
-def test_random_sites_from_a_surface_file(surf: Path) -> None:
-    a = WS.read_random_sites(surf, 5, 1)
-    assert a == WS.read_random_sites(surf, 5, 1)
-    assert len(a) == 5 and all(r["kind"] == "random" and r["rank"] == 0 for r in a)
+def test_random_count() -> None:
+    assert WS.random_count(44, 0) == 0
+    assert WS.random_count(44, 0.2) == 11  # 11 of 55
+    for share in (-0.1, 1, 1.5):
+        with pytest.raises(ValueError, match="random share"):
+            WS.random_count(44, share)
+
+
+def test_the_random_sites_are_among_the_ranked_ones() -> None:
+    def at(*i: int) -> list[dict[str, Any]]:
+        return [dict(i=x, j=0, k=0) for x in i]
+
+    ranked = at(*range(8))
+    rows = WS.mix(ranked, at(20, 3, 21, 20, 22), 5)  # 3 and the second 20: taken
+    x = [r["i"] for r in rows]
+    assert [a for a in x if a < 20] == list(range(8))
+    assert [a for a in x if a >= 20] == [20, 21, 22]
+    assert rows == WS.mix(ranked, at(20, 3, 21, 20, 22), 5)
+    orders = [[r["i"] for r in WS.mix(ranked, at(20, 21), s)] for s in range(5)]
+    assert len({tuple(a) for a in orders}) > 1
+    assert WS.mix(ranked, [], 5) == ranked
+
+
+def test_the_sites_command_puts_random_sites_in_the_file(
+    surf: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain, side = WS.read_sites(WS.write_sites(surf, tmp_path / "a")["table"])
+    assert "RandomShare" not in side and side["SitesByKind"]["random"] == 0
+    # the sphere has no ranked sites, so no share of them is random: ask for 3
+    count = WS.random_count
+
+    def three(n: int, share: float) -> int:
+        count(n, share)  # still checks the share
+        return 3 if share else 0
+
+    monkeypatch.setattr(WS, "random_count", three)
+    for d in ("b", "c"):
+        WS.main(
+            [str(surf), "--out", str(tmp_path / d)]
+            + ["--random-share", "0.5", "--random-seed", "4"]
+        )
+    table = WS.sites_paths(surf, tmp_path / "b")["table"]
+    rows, side = WS.read_sites(table)
+    assert table.read_text() == (tmp_path / "c" / table.name).read_text()
+    assert [r for r in rows if r["kind"] != "random"] == plain
+    n = len(rows) - len(plain)
+    assert n == 3 and side["SitesByKind"]["random"] == n
+    assert side["RandomShare"] == 0.5 and side["RandomSeed"] == 4
+    assert {r["rank"] for r in rows if r["kind"] == "random"} == {0}
+    with pytest.raises(ValueError, match="random share"):
+        WS.write_sites(surf, tmp_path / "d", 1.0)
+    assert not (tmp_path / "d").exists()
 
 
 # ------------------------------------------------------- fix sites and queue

@@ -60,11 +60,10 @@ def review(surf: Path, tmp_path: Path) -> Iterator[VR.Review]:
         dseg,
         lambda: lab,
         AFF,
-        lambda n, seed: [],
         surface=surf,
         device="cpu",
     )
-    rv.start(0, None)
+    rv.start()
     try:
         yield rv
     finally:

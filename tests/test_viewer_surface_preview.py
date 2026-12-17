@@ -90,7 +90,6 @@ def make(files: dict[str, Path], surface: Path | None = None) -> VR.Review:
         files["dseg"],
         lambda: lab,
         AFF,
-        None,
         surface=files["surf"] if surface is None else surface,
         device="cpu",
     )
@@ -376,9 +375,7 @@ def test_no_field_refuses_the_surface_preview(files: dict[str, Path]) -> None:
     finally:
         rv.close()
     lab = labels_of(files["dseg"])
-    no_surf = VR.Review(
-        None, None, files["edits"], files["dseg"], lambda: lab, AFF, None
-    )
+    no_surf = VR.Review(None, None, files["edits"], files["dseg"], lambda: lab, AFF)
     with pytest.raises(ValueError, match="no white surface"):
         no_surf.surface_preview([])
 

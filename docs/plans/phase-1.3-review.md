@@ -131,8 +131,8 @@ later.
    pattern of `python -m baillarger.white_dseg`. Do not bring back
    `white.py`'s subcommand.
 3. Add the parametrize row to `tests/test_bids.py`.
-4. **Random sites.** Add a function that draws n random, unranked sites for
-   a session, from a seed that the session records. A random site is a
+4. **Random sites.** Add an option that puts random, unranked sites among
+   the ranked ones, from a share and a seed that the sidecar records. A random site is a
    voxel on the white surface, chosen with equal weight for each vertex.
    Mark each one as random in the output. The ranked sites do not change.
 5. Keep the current ranking. Part C adds the fix sites.
@@ -197,9 +197,8 @@ place. Keep the name `wm-edits/1`.
    inputs*).
 5. **An answer with no voxels** (`leave`) is recorded, so the site counts as
    answered.
-6. **Session records.** For each session: its id, start time, the random
-   share chosen at its start, the random seed, and every site shown, with
-   the sites skipped. Raw facts only. Do not compute a measure in the log.
+6. **Session records.** For each session: its id, start time, the queue
+   shown (its SHA-256), and every site shown, with the sites skipped. Raw facts only. Do not compute a measure in the log.
 7. **`white_dseg --edits` applies the edits diff** over the input labels,
    before the correction. Each site answer writes its voxels into the diff.
    The log is not read by `dseg`. The SHA is provenance, not a gate.
@@ -282,7 +281,7 @@ Write a short API note in the PR body of PR 3, and send it to the
 coordinator. Phase 4.2 calls these functions and writes nothing else:
 
 - read the queue for a hemisphere, ranked and random;
-- start a session (random share, seed) and record each site shown or
+- start a session and record each site shown or
   skipped;
 - run a choice and its preview at a site;
 - write a site answer into the edits diff, and record it in the log;

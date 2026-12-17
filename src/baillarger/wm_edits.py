@@ -1,9 +1,9 @@
 """The answer log of the WM review (docs/formats/wm-edits.md).
 
 The log is append-only. It holds the answers in the order that they were
-made, and the records of each review session: when it started, its random
-share and seed, and every site shown or skipped. It holds raw facts only, and
-no measure.
+made, and the records of each review session: when it started, the queue that
+it shows, and every site shown or skipped. It holds raw facts only, and no
+measure.
 
 The log is the review queue's own record. The dseg command does not read it:
 the labels change by a write into the label edits (baillarger.label_edits,
@@ -215,10 +215,6 @@ def _check_record(r: dict[str, Any], seen: dict[str, Any]) -> None:
     if kind == "session":
         if not (_is_int(r["Session"]) and r["Session"] not in seen["sessions"]):
             raise ValueError(f"session {r.get('Session')!r}: not a new integer")
-        if not (_is_num(r["RandomShare"]) and 0 <= r["RandomShare"] <= 1):
-            raise ValueError("RandomShare is not a number in [0, 1]")
-        if not (r["RandomSeed"] is None or _is_int(r["RandomSeed"])):
-            raise ValueError("RandomSeed is not an integer or null")
         seen["sessions"].add(r["Session"])
         return
     if kind not in ("shown", "skipped", "answer"):
@@ -539,23 +535,17 @@ class EditLog:
 
     def start_session(
         self,
-        random_share: float,
-        random_seed: int | None,
         dseg_sha256: str,
         queue_sha256: str,
         time: str | None = None,
     ) -> int:
-        """Start a review session: the share of random sites that the reviewer
-        chose (0 to 1), their seed (None if the share is 0), the SHA-256 of the
-        dseg and of the queue file shown. Returns the session's id (1, 2,
-        ...)."""
+        """Start a review session: the SHA-256 of the dseg and of the queue
+        file shown. Returns the session's id (1, 2, ...)."""
         r = self._append(
             dict(
                 Record="session",
                 Session=None,
                 Time=time or now(),
-                RandomShare=random_share,
-                RandomSeed=random_seed,
                 DsegSHA256=dseg_sha256,
                 QueueSHA256=queue_sha256,
             )

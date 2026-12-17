@@ -28,7 +28,7 @@ def log(tmp_path: Path) -> E.EditLog:
 
 
 def session(log: E.EditLog, *sites: tuple[int, int, int]) -> int:
-    s = log.start_session(0.25, 7, SHA, SHA)
+    s = log.start_session(SHA, SHA)
     for k, site in enumerate(sites, 1):
         log.shown(s, site, "misfacing", k, None)
     return s
@@ -83,8 +83,7 @@ def test_records_round_trip(log: E.EditLog) -> None:
     assert rb["Strokes"] == [dict(Stroke=0, Class=41), dict(Stroke=1, Class=42)]
     assert L.voxels(b)[2].tolist() == [0, 1, 1]
     assert [x["Session"] for x in L.sessions()] == [1]
-    assert L.sessions()[0]["RandomShare"] == 0.25
-    assert L.sessions()[0]["RandomSeed"] == 7
+    assert L.sessions()[0]["QueueSHA256"] == SHA
     assert log.answered(s) == {(3, 3, 3)}
     assert log.sessions() == L.sessions()
     # 16 bytes per voxel
@@ -92,7 +91,7 @@ def test_records_round_trip(log: E.EditLog) -> None:
 
 
 def test_how_a_site_was_chosen_comes_from_the_shown_record(log: E.EditLog) -> None:
-    s = log.start_session(0.5, 3, SHA, SHA)
+    s = log.start_session(SHA, SHA)
     log.shown(s, (4, 4, 4), "random", None)
     a = log.answer(s, (4, 4, 4), "leave", [], [], SHA, 1.0)
     r = E.read_log(log.path).answer(a)
@@ -226,7 +225,7 @@ def test_a_new_record_does_not_read_the_log_again(
     reads = _count_voxel_reads(monkeypatch, log)
     b = log.answer(s, (5, 5, 5), "fill-gap", [(2, 2, 2)], [41], SHA, 1)
     log.skipped(s, (3, 3, 3))
-    t = log.start_session(0, None, SHA, SHA)
+    t = log.start_session(SHA, SHA)
     L = log.read()
     log.sessions(), log.answered(s)
     # the .bin file is written (r+b), not read

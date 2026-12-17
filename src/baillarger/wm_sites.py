@@ -4,6 +4,7 @@ docs/version-2-plan.md, §3c step 6; format: docs/formats/wm-sites.md).
 The command line:
 
     python -m baillarger.wm_sites SURF [--out DIR]
+        [--random-share S] [--random-seed N]
 
 It writes the sites of a white surface (a hemi-<h>_white.surf.gii that
 baillarger.white_surf wrote) in DIR, or next to the surface, and prints
@@ -58,9 +59,10 @@ EXCISION voxels (a cube) of its centre. The sites with any are last in the
 queue: the cut faces of a specimen are ragged, and their many sites say little
 about the intact tissue.
 
-Random sites are a second kind of site (random_sites, read_random_sites):
-vertices of the surface that are drawn with equal weight, not ranked. They are
-not written to a file: n and the seed give the same sites again.
+Random sites are a second kind of site (random_sites): vertices of the surface
+that are drawn with equal weight, not ranked. With a random share S (0 to below
+1; the default is 0), they are the share S of the rows, at places among the
+ranked sites drawn with the same seed. They show what the detectors miss.
 """
 
 import argparse
@@ -178,7 +180,7 @@ PROPOSALS = {True: "remove-strand", False: "fill-gap"}
 
 #: voxels: a handle fix with a wall of this size or more is a site
 MIN_WALL = 10
-#: the kinds of site, in queue order (random sites are not in the file)
+#: the kinds of site, in queue order; the random sites are among the others
 KINDS = (
     "override",
     "contact-handle",
@@ -187,6 +189,7 @@ KINDS = (
     "misfacing",
     "crease",
     "handle-fix",
+    "random",
 )
 
 #: docs/formats/wm-sites.md
@@ -209,6 +212,8 @@ SITES_SPEC = SidecarSpec(
         Key("SitesByKind", "object", True, "rows of the table, by kind"),
         Key("ExcisionVoxels", "integer", False, "half-side of the excision window"),
         Key("ExcisionSites", "integer", False, "sites with excised voxels near"),
+        Key("RandomShare", "number", False, "the share of random sites asked for"),
+        Key("RandomSeed", "integer", False, "the seed of the random sites"),
         Key("WallsFile", "string", False, "the voxels of the handle sites' walls"),
         Key("ContactHandles", "integer", False, "handles of the contact"),
         Key(
@@ -715,18 +720,45 @@ def random_sites(
     return rows
 
 
-def read_random_sites(surf: Path, n: int, seed: int) -> list[dict[str, Any]]:
-    """The random sites (random_sites) of the white surface at surf, with its
-    corrected segmentation and fixes loaded as write_sites loads them."""
-    L = _load(surf)
-    return random_sites(L.v_vox, n, seed, L.seg, L.filled, L.fx, L.excised)
+def random_count(n_ranked: int, share: float) -> int:
+    """The number of random sites that are the share of all the sites, with
+    n_ranked others. Raises ValueError if share is not in [0, 1)."""
+    if not 0 <= share < 1:
+        raise ValueError(f"the random share must be from 0 to below 1, not {share}")
+    return int(round(n_ranked * share / (1 - share)))
 
 
-def write_sites(surf: Path, out: Path | None = None) -> dict[str, Path]:
+def mix(
+    ranked: list[dict[str, Any]], random: list[dict[str, Any]], seed: int
+) -> list[dict[str, Any]]:
+    """The ranked rows in their order, with the random rows at places drawn with
+    the seed. A random row at the voxel of another row is left out: a site is
+    named by its voxel."""
+    taken = {(r["i"], r["j"], r["k"]) for r in ranked}
+    rnd = []
+    for r in random:
+        c = r["i"], r["j"], r["k"]
+        if c not in taken:
+            taken.add(c)
+            rnd.append(r)
+    n = len(ranked) + len(rnd)
+    at = set(np.random.default_rng(seed).permutation(n)[: len(rnd)].tolist())
+    rr, kk = iter(rnd), iter(ranked)
+    return [next(rr) if i in at else next(kk) for i in range(n)]
+
+
+def write_sites(
+    surf: Path,
+    out: Path | None = None,
+    random_share: float = 0.0,
+    random_seed: int = 0,
+) -> dict[str, Path]:
     """Find the sites of the white surface at surf (its corrected segmentation
     and fixes from its sidecar's Sources) and write them in the directory out,
-    or next to the surface if out is None (docs/formats/wm-sites.md). Returns
+    or next to the surface if out is None (docs/formats/wm-sites.md).
+    random_share of the rows are random sites, drawn with random_seed. Returns
     the paths written."""
+    random_count(0, random_share)  # checks the share before the work
     L = _load(surf)
     dseg, fixes, side = L.dseg, L.fixes, L.side
     filled = L.filled
@@ -742,6 +774,10 @@ def write_sites(surf: Path, out: Path | None = None) -> dict[str, Path]:
     found = _contact(L, S.rows + S.crease_rows + fix_rows)
     walls, crows = found if found else (HandleWalls([], 0, 0), [])
     rows = queue(S.rows, fix_rows, S.crease_rows, crows, L.excised)
+    n = random_count(len(rows), random_share)
+    if n:
+        rnd = random_sites(L.v_vox, n, random_seed, L.seg, filled, L.fx, L.excised)
+        rows = mix(rows, rnd, random_seed)
     p = sites_paths(surf, out)
     p["table"].parent.mkdir(parents=True, exist_ok=True)
     dat = surf.with_name(surf.name.removesuffix(".surf.gii") + ".dat")
@@ -762,6 +798,9 @@ def write_sites(surf: Path, out: Path | None = None) -> dict[str, Path]:
         dict(ContactHandles=walls.handles, ContactHandlesLeft=walls.left)
         if found
         else {}
+    )
+    drawn: dict[str, Any] = (
+        dict(RandomShare=random_share, RandomSeed=random_seed) if random_share else {}
     )
     if L.excised is not None:
         counts.update(
@@ -791,6 +830,7 @@ def write_sites(surf: Path, out: Path | None = None) -> dict[str, Path]:
             SitesByKind={k: sum(r["kind"] == k for r in rows) for k in KINDS},
             WallsFile=p["walls"].name,
             **counts,
+            **drawn,
         ),
     )
     return p
@@ -840,6 +880,20 @@ def read_walls(path: Path) -> npt.NDArray[np.void]:
 # ---------------------------------------------------------------- command line
 
 
+def add_random_arguments(ap: argparse.ArgumentParser) -> None:
+    """The options of the random sites, also of baillarger.regenerate."""
+    ap.add_argument(
+        "--random-share",
+        type=float,
+        default=0.0,
+        help="the share of the sites that are random places of the surface, to "
+        "find what the detectors miss (0 to below 1; default 0)",
+    )
+    ap.add_argument(
+        "--random-seed", type=int, default=0, help="the seed of the random sites"
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     log_to_stderr()
     ap = argparse.ArgumentParser(
@@ -849,8 +903,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument(
         "--out", type=Path, help="the directory to write to (default: the surface's)"
     )
+    add_random_arguments(ap)
     a = ap.parse_args(argv)
-    for role, path in write_sites(a.surf, a.out).items():
+    p = write_sites(a.surf, a.out, a.random_share, a.random_seed)
+    for role, path in p.items():
         print(f"{role}: {path}")
 
 
