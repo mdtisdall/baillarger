@@ -332,8 +332,10 @@ of the surface on τ is also a result.
 
 Checks of the code (not of the method): on a plane surface, straight and
 oblique to the grid, D0 and D2a–c give depth = distance within 0.02 mm
-away from the box faces; on a sphere D0 is exact within 0.02 mm. These
-run with each candidate's script. D1 has no such bound (see D1).
+away from the box faces; on a sphere D0 is exact within 0.02 mm. D1 at
+ratio 1 is compared with distance on the same plane surfaces, and its
+error is reported (the marcher's stencil has an error of its own). These
+run with each candidate's script.
 
 Next to the surface, a derivative of τ along an axis uses the surface
 crossing as a point with τ = 0: the crossing is at the fraction θ of the
@@ -389,13 +391,15 @@ One pass of anisotropic fast marching from the surface (`fronts.march`).
   identity where `orient` gives no value. Two runs: r = 1 and r = 3 (the
   value of the earlier one pass).
 - The sources are the voxels of Ω with a 6-neighbour outside the surface,
-  as one label with start time 0. `march` takes a start time per label,
-  not per voxel, and a front does not enter another label's voxels, so
-  the sources cannot each start at their own D0. D1 therefore starts
-  from a staircase of up to half a voxel. The difference between D1 at
-  r = 1 and D0 is reported as D1's own error; a difference between D1 and
-  another candidate below it is not a difference. A start time per source
-  voxel would be a change to `fronts.march`; it is not in this plan.
+  as one front, each with its D0 as start time, so that the front leaves
+  the surface itself and not the voxel centres next to it. `march` takes
+  one start time per label today, and a front does not enter another
+  label's voxels, so this needs one addition to `fronts.march`: an
+  optional array of start times, one per seed voxel. The marching itself
+  does not change. It is a change to the package, in its own PR with its
+  tests (with no array, the result is bit-identical to today's).
+- With it, D1 at r = 1 must reproduce D0 up to the stencil's error. That
+  difference is reported as D1's own error.
 - For: it exists; the contrast steers the columns; an arrival time has no
   interior extremum, so the level sets are ordered and the columns do not
   cross away from shocks.
@@ -446,6 +450,13 @@ edge's midpoint it is the mean of its two ends, made unit again.
   second-order terms. The change is reported, not damped.
 - For the noise floor, D2c is also run with D1 (r = 3) in the place of D0
   as the start and the first ĝ₀.
+- The grid check. D2c is run two times in a small box (the centre ± 56
+  voxels, 9 mm): on the voxel grid, and on a grid of half the voxel size
+  (224 voxels per axis), with φ, n̂ and c put on the fine grid by
+  trilinear interpolation and the same weights. The difference of the two
+  in the patch, against the noise floor, says whether the voxel grid
+  limits the result. If it does, the cut B-spline lattice of the τ-mesh
+  plan is the next representation.
 
 The terms on patch thickness and on pairs of roots are left out: they
 belong to the bottom, which is not named.
@@ -477,8 +488,8 @@ D0 to D2 are read, and its details are written then.
 - Tube front growth: 10–13 hours for 1 cm³.
 - P2 tetrahedra, cut B-splines, prism shells, Omega_h: they hold τ behind
   a Σ that moves. Here the surface is fixed for the first comparison. If
-  D2 shows that the voxel grid limits the result, the cut B-spline lattice
-  of the τ-mesh plan is the next representation.
+  D2's grid check shows that the voxel grid limits the result, the cut
+  B-spline lattice of the τ-mesh plan is the next representation.
 - Moving the surface by the τ energy: a later stage, after τ on a fixed
   surface is understood.
 - The joint warp by QPBO: it solves the top and the levels together; here
@@ -606,8 +617,12 @@ is merged, the next one is retargeted to `main`.
    surface, the τ file). Then, in parallel, one sub-agent each, on S0 as
    soon as item 2 has it; the runs are repeated on the chosen surface
    when the planning session names it:
-   - `patch_tau_d0.py` (D0 and R1); `patch_tau_r2.py`; `patch_tau_d1.py`;
-     `patch_tau_d2.py`;
+   - `patch_tau_d0.py` (D0 and R1); `patch_tau_r2.py`; `patch_tau_d2.py`
+     (with the grid check);
+   - `fronts.march`'s start time per seed voxel with its tests: a branch
+     of its own from `main` and its own PR, since it is a change to the
+     package. Then `patch_tau_d1.py`: a branch of its own, with item 3's
+     branch and that branch merged into it; PR base item 3's branch;
    - `patch_columns.py`: the tracer, the flat map, the unfolded volume
      (written against the τ file's format, run when the fields exist);
    - `patch_tau_measures.py` (written against the columns' format, run
@@ -651,7 +666,7 @@ results through the planning session, and gives decisions through it.
   - a code check fails, or a result looks wrong and the cause is not a
     bug that it can show;
   - a step needs a new dependency, a change to the package beyond the
-    `unsigned` mask, a smaller domain, or a change to a format;
+    `unsigned` mask and the marcher's start times, a smaller domain, or a change to a format;
   - a run would need more than 16 GB or 30 minutes;
   - anything would read the user's label edits, write to
     `~/data/baillarger`, or start, stop or change a viewer that is
@@ -682,3 +697,10 @@ results through the planning session, and gives decisions through it.
 6. The labels are used with no label edits of the user's.
 7. The branches stack, so that the work does not wait for the user's
    review of a PR.
+8. The user names the surface that τ runs on, after the planning
+   session's reading of the surface results. This is the one step that
+   waits for the user.
+9. D1 starts at the surface itself (a start time per seed voxel in the
+   marcher).
+10. D2 has a grid check at half the voxel size.
+11. The code is tracked prototypes on stacked PRs.
