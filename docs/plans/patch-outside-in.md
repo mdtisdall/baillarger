@@ -37,7 +37,9 @@ evidence about which terms of the τ model the laminar signal needs.
   only the patch is judged. The first margin is 8 mm. Results within 2 mm
   of a box face are not used (the main plan's rule for boxes). The margin
   is tested: the same run in a larger box must give the same result in the
-  patch.
+  patch. The grid ends 93 voxels (14.9 mm) beyond the centre on the +i
+  side, so the larger box cannot grow there; the test is of the other five
+  faces.
 
 ## What the first look showed
 
@@ -126,32 +128,51 @@ front-growth solver" (PR #218); `docs/plans/column-solver.md`,
 
 These hold for every script of this plan.
 
-- **Grid.** Voxel indices (i, j, k) are those of the whole hemisphere.
-  The voxel is h = 0.16 mm. Arrays of a run are on the box's grid, with
-  the box's offset in the crop's sidecar (`crop/1`).
-- **The box.** `crop.box_at_mm` round the centre voxel, size 26 mm (5 mm
-  of patch and 8 mm of margin on each side: 163 voxels per axis). The
-  larger box of the margin test is 34 mm.
+- **Grid.** Voxel indices (i, j, k) are those of the whole hemisphere,
+  whose shape is (700, 384, 1148). The voxel size comes from the affine
+  (0.16028, 0.16, 0.16028 mm); where this plan says h or "a voxel" for a
+  length, it is 0.16 mm. Arrays of a run are on the box's grid, with the
+  box's offset in the crop's sidecar (`crop/1`).
+- **The boxes**, by `crop.voxel_box`, in voxels of the whole grid, the
+  upper bound not included. The box: the centre ± 82 voxels (13 mm: 5 mm
+  of patch and 8 mm of margin), 165 voxels per axis, 4.5 million voxels.
+  The larger box: the centre ± 107 voxels (17 mm), but up to the grid's
+  end (700) on the +i side; 201 × 215 × 215, 9.3 million voxels.
 - **Labels.** Cortex 42; WM is `labels.FILLED_LABELS["R"]`; outside is 0.
-  Tissue is every label but 0. A piece of label 0 smaller than 64 voxels
-  is tissue (a speck in the label, not the outside); its count is
-  reported.
+  Tissue is every label but 0. A 6-connected piece of label 0 smaller
+  than 64 voxels that does not touch a face of the box is tissue (a speck
+  in the label, not the outside); the count is reported.
+- **Distances to the label's face** (for "n voxels inside", "within n
+  voxels") are from `antialias.signed_distance(tissue, clip)`, not from
+  φ₀, which is not a distance inside its band.
 - **A surface field** φ is float32, positive in tissue and negative
-  outside; the surface is φ = 0. Meshes are in scanner mm, written with
-  `baillarger.gifti`.
+  outside; the surface is φ = 0. Meshes are in scanner mm. A surface file
+  is written as the Σ steps are (`write_step` of
+  `prototypes/scripts/sigma_steps.py`), so that the viewer's `--sigma-dir`
+  reads it. Normals point into the tissue (along ∇φ).
 - **τ** is in mm, 0 on the surface and negative in tissue; depth = −τ.
   A τ file is float32 on the box grid, NaN outside the domain.
 - **Inputs** are paths that a script takes as arguments:
   - the labels: the three-echo excised dseg
     (`scratch/excisions-3echo/derivatives/…_desc-excised_dseg.nii.gz`);
-  - the label edits: a copy of the user's review edits file (TSV and
-    JSON), taken one time in work item 1, with its SHA-256 in the run
-    record. The user's file is read, never written;
+  - the label edits: the user's review edits of that dseg
+    (`scratch/excised-noedits/review/…_hemi-R_desc-labeledits_edits.tsv`
+    and its `.json`). Work item 1 copies the two files one time with a
+    file copy (`cp`), and every script reads the copy.
+    `label_edits.read` locks the file's directory and can rewrite the
+    sidecar, so no script opens the user's file with it. The labels of a
+    run are `label_edits.apply(dseg, edits)`; `crop.crop` does not apply
+    them. The copy's SHA-256 and count are in the run record;
   - the echoes 1–3 (`~/data/baillarger/echoes/`);
-  - the noise file of these echoes (`orient_noise.read_noise`). If no
-    current one exists, `python -m baillarger.orient_noise` makes it.
-- **Outputs** go to the directories that the script is given, under
-  `scratch/patch-outside-in/<item>/`. Each run writes `run.json`: its
+    - the noise file
+  `scratch/phase-1.2/derivatives/…_desc-orientnoise_noise.json`
+    (`orient_noise.read_noise`), copied in work item 1. It was measured
+    on these echoes (its echo 1 SHA-256 is the data home's). No new noise
+    measurement is made.
+- **Outputs** go to the directories that the script is given. The
+  coordinator passes directories under `scratch/patch-outside-in/item-N/`;
+    the inputs' copies are in `scratch/patch-outside-in/inputs/`. Each run
+  writes `run.json`: its
   arguments, the settings and their values, the time, the peak memory and
   the counts that this plan asks for.
 - **Settings.** Every number below is a first value. A scan of a setting
@@ -183,25 +204,31 @@ of the voxel.
   more than 3 voxels from tissue.
 - L_e(x), the local tissue level: the normalised Gaussian mean
   (σ = 0.64 mm, `orient`'s level scale) of echo e over the interior
-  cortex, which is the cortex label more than 3 voxels inside φ₀.
+  cortex, which is the cortex label more than 3 voxels inside the
+  label's face. Where the Gaussian's weight is below 1e-3, L_e is the
+  value at the nearest voxel where it is not.
 - For one echo, m_e = (L_e − I_e) / (L_e − B_e). For the three echoes
   together, with a_e = L_e − B_e, r_e = L_e − I_e and C the noise
   covariance of the echoes' magnitudes (the noise file's thermal SDs and
   their correlation; not the covariance of the log echoes that `orient`
   forms from them): m = aᵀC⁻¹r / aᵀC⁻¹a. Two variants are run:
   echo 1 alone, and the three echoes. m is not clipped.
-- The band is the voxels within 4 voxels of φ₀ = 0
-  (`antialias.signed_distance`). Outside the band the field keeps φ₀'s
-  sign.
-- The outside is the 6-connected part of {band, m > 0.5} ∪ {outside
+- The files are `m-echo1.nii.gz` and `m-echoes123.nii.gz`; each variant
+  gives its own surface. S2 and S3 read the three-echo m.
+- The band is the voxels within 4 voxels of the label's face. Outside the
+  band the field keeps the label's sign.
+- The outside is every 6-connected part of {band, m > 0.5} ∪ {outside
   beyond the band} that holds a voxel beyond the band. A band voxel with
   m > 0.5 that is not in it is tissue (a dark vessel or band inside the
   cortex). This is the user's rule against the stria trap.
 - φ₁ = 0.5 − m in the band (|0.5 − m| at the voxels that the last rule
   makes tissue), and ± 0.5 with φ₀'s sign beyond it.
-- Reported: the voxels at the band's edge where φ₁ and φ₀ differ in sign
-  (the band was too narrow there), and the voxels that the connection
-  rule made tissue.
+- Reported: the voxels at the band's edge where φ₁ and the label differ
+  in sign (the band was too narrow there); the voxels that the connection
+  rule made tissue; the label-0 voxels that became tissue and the tissue
+  voxels that became outside; and the number of 6-connected pieces of the
+  outside before and after. A slot one voxel wide can have m ≤ 0.5 in all
+  its voxels, and S1 then closes it; these counts show that.
 - For: a physical model; sub-voxel position from partial volume; local
   filters only, so the cost is linear and it runs in blocks and on the
   GPU.
@@ -213,13 +240,17 @@ of the voxel.
 ### S2: a smooth field with signs held only where the image is sure
 
 `antialias.thin_plate` holds a sign at every voxel. S2 needs one addition
-to it: an optional `free` mask of voxels that have no sign constraint.
-This is a change to the package, in its own PR with its tests (a field
-with `free` empty is bit-identical to today's; a free voxel between two
-held ones takes the thin-plate value).
+to it: an optional `unsigned` mask of voxels that have no sign
+constraint. (The solver already calls its band "free" and has `held`, so
+the new argument has another name.) This is a change to the package, in
+its own PR with its tests: a field with `unsigned` empty is bit-identical
+to today's; an unsigned voxel between two signed ones takes the
+thin-plate value. The solver's stop test watches the voxels next to the
+mask's boundary; with unsigned voxels it must also watch them and their
+neighbours.
 
-- The mask is S1's tissue (three echoes). The free voxels are the band
-  voxels with 0.1 < m < 0.9.
+- The mask is S1's tissue (three echoes). The unsigned voxels are the
+  band voxels with 0.1 < m < 0.9.
 - There is no data term in the first version: between the sure voxels the
   surface is where the least bending puts it. A pull to m = 0.5 is added
   only if the user asks for it after the first views.
@@ -233,8 +264,10 @@ held ones takes the thin-plate value).
 
 `skimage.segmentation.random_walker` (BSD; the solver of
 `label_grow.grow`, with its scaling of the log echoes and its β) on the
-band plus 2 voxels. Seeds: tissue where m < 0.1, outside where m > 0.9
-and S1's connection rule holds. φ₃ = 0.5 − the probability of outside.
+band plus 2 voxels. Seeds in the band: tissue where m < 0.1, outside
+where m > 0.9 and S1's connection rule holds. The 2 voxels beyond the
+band are seeds with the label's class. Beyond them the field keeps the
+label's sign. φ₃ = 0.5 − the probability of outside.
 Two variants: echoes 2 and 3, as the brush; echoes 1, 2 and 3.
 
 - For: the solver is in use and follows contrast between seeds; it gives
@@ -254,36 +287,45 @@ Two variants: echoes 2 and 3, as the brush; echoes 1, 2 and 3.
 
 ### Views and measures for the surface
 
-All measures are over the surface's patch: the vertices whose nearest
-cortex voxel is in the patch.
+All measures are over the surface's patch: the geodesic disc of 5 mm on
+the candidate's own mesh, round the vertex nearest the centre voxel's
+closest surface point (`viewer.flatmap.geodesic_patch`). The share of the
+patch's cortex voxels (work item 1) whose closest surface point is in the
+disc is reported.
 
 - The outlines of all candidates over echoes 1 and 2, in three planes
   through the centre and at ± 1.5 and ± 3 mm from it. Also one
   `*_step-NNN.surf.gii` per candidate in one directory, for the viewer's
   `--sigma-dir`.
 - The edge profile: echoes 1 and 2 along each vertex's normal, from
-  −1 mm (outside) to +1 mm in steps of 0.04 mm, trilinear. Only vertices
-  whose normal stays outside for 0.6 mm are used (their share is
-  reported), so that the far bank of a narrow sulcus is not in the
-  profile. From the pooled median profile, scaled between its two
-  plateaus: the offset of the half level from 0, and the 10–90 % width.
+  −1 mm (outside) to +1 mm in steps of 0.04 mm, trilinear. A vertex is
+  used only if the echo-1 medium fraction m (S1) is above 0.5 at every
+  step from 0.16 to 0.6 mm outside it (the share used is reported), so
+  that the far bank of a narrow sulcus is not in the profile. The
+  plateaus are the medians over −1 to −0.6 mm and over +0.6 to +1 mm.
+    From the pooled median profile, scaled between its two plateaus: the
+  offset of the half level from 0, and the 10–90 % width.
   From each vertex's own profile: the half level's offset, as a map and
   as its spread.
-- The signed offset of each candidate from S0 (`surface_remesh.closest_on`,
-  signed by φ₀ at the vertex), as a map and as percentiles.
+- The signed offset of each candidate from S0 (`surface_remesh.closest_on`
+  to S0's mesh, signed by φ₀ at the vertex), as a map and as percentiles.
 - Roughness: the angle between each vertex's normal and its neighbours'
   (median and 90th percentile; the white surface's 1.5°/3.7° is the
   reference). `mesh_checks.check_mesh` must report no crossing.
 - Self-consistency: echo 1 against the three echoes; the box against the
   larger box (the surface offset in the patch).
 - Where the candidates disagree by more than about a voxel: points on the
-  pial edge that the user marks there, with each candidate's offset.
+  pial edge that the user marks there, with each candidate's offset. The
+  marking is the user's and the planning session's work, not the
+  coordinator's; the coordinator gives the map of the disagreement.
 
 ## Step 2: τ
 
 The domain Ω is the voxels inside the surface (φ > 0) whose distance to
-the surface is at most 6 mm. τ = 0 on the surface. The far edge of Ω and
-the box's faces are free. The WM label is not used by D0, D1 and D2.
+the surface is at most 5 mm. τ = 0 on the surface. At the far edge of Ω
+and at the box's faces nothing is imposed: an edge or a stencil that
+leaves Ω there has no residual, and a derivative there is one-sided. The
+WM label is not used by D0, D1 and D2.
 Where a column enters the WM label is recorded as an event; its depth
 there is a map to look at.
 
@@ -291,15 +333,25 @@ Each candidate is run on the chosen surface and on S0, so that the effect
 of the surface on τ is also a result.
 
 Checks of the code (not of the method): on a plane surface, straight and
-oblique to the grid, D0, D1 at ratio 1 and D2a–c give depth = distance
-within 0.02 mm away from the box faces; on a sphere D0 is exact within
-0.02 mm. These run with each candidate's script.
+oblique to the grid, D0 and D2a–c give depth = distance within 0.02 mm
+away from the box faces; on a sphere D0 is exact within 0.02 mm. These
+run with each candidate's script. D1 has no such bound (see D1).
+
+Next to the surface, a derivative of τ along an axis uses the surface
+crossing as a point with τ = 0: the crossing is at the fraction θ of the
+edge from the voxel to its outside neighbour (from φ, linear), and the
+derivative is the three-point one through the crossing, the voxel and the
+inner neighbour. With an outside neighbour on both sides, it is the
+three-point one through the two crossings and the voxel. This is "the
+three-point derivative" below.
 
 ### D0: distance from the outer surface
 
-Depth is the distance from each voxel centre to the mesh
-(`surface_remesh.closest_on`). Columns are the straight lines to the
-nearest surface point. `closest_on` looks at the k nearest faces; the run
+Depth is the distance from each voxel centre of Ω to the mesh
+(`surface_remesh.closest_on`, which also gives the closest point). ĝ_D0
+is the unit vector from the voxel centre to its closest point: the
+direction in which τ rises. Columns are the straight lines to the
+closest point. `closest_on` looks at the k nearest faces; the run
 compares k = 24 with k = 96 on a sample and reports the largest
 difference.
 
@@ -317,11 +369,12 @@ are the forms that other tools use, so they say how far a simple method
 goes. Their depth axis is a fraction, 0 at the surface and 1 at the WM
 face.
 
-- R1: D0 / (D0 + the distance to the WM label), in the cortex label. The
-  first look used it.
+- R1: D0 / (D0 + d_wm), in the cortex label, with d_wm the Euclidean
+  distance to the nearest WM voxel centre less half a voxel. The first
+  look used it.
 - R2: the Laplace potential u in the cortex label inside the surface,
-  u = 0 on the surface (the three-point boundary derivative at the
-  crossing) and u = 1 at the WM label's voxel faces; a 7-point Laplacian
+  u = 0 on the surface (the crossing at θ) and u = 1 at the WM label's
+  voxel faces, no flux through the box's faces; a 7-point Laplacian
   solved by CG. The earlier objections were that it needs the outer
   boundary first and that it makes fused cortex look open; step 1 gives
   the boundary, and the patch has no fused cortex. Still against: it
@@ -335,11 +388,16 @@ One pass of anisotropic fast marching from the surface (`fronts.march`).
   on the box, with the cortex mask dilated by 0.48 mm (as the column top
   stage), then `streamlines.eigen`.
 - The metric is `riemann_from_direction(n̂, 1 + (r − 1) c)`, and the
-  identity where `orient` gives no value. Two runs: r = 1, which must
-  reproduce D0 up to the stencil's error (a check), and r = 3 (the value
-  of the earlier one pass).
+  identity where `orient` gives no value. Two runs: r = 1 and r = 3 (the
+  value of the earlier one pass).
 - The sources are the voxels of Ω with a 6-neighbour outside the surface,
-  each with its D0 as start time.
+  as one label with start time 0. `march` takes a start time per label,
+  not per voxel, and a front does not enter another label's voxels, so
+  the sources cannot each start at their own D0. D1 therefore starts
+  from a staircase of up to half a voxel. The difference between D1 at
+  r = 1 and D0 is reported as D1's own error; a difference between D1 and
+  another candidate below it is not a difference. A start time per source
+  voxel would be a change to `fronts.march`; it is not in this plan.
 - For: it exists; the contrast steers the columns; an arrival time has no
   interior extremum, so the level sets are ordered and the columns do not
   cross away from shocks.
@@ -351,32 +409,45 @@ One pass of anisotropic fast marching from the surface (`fronts.march`).
 
 The unknowns are τ at the voxels of Ω. One solve minimises a sum of
 squared residuals that are linear in τ, by CG on the normal equations
-with the pyamg preconditioner, as `streamlines.fitted_field` does from
-the WM side (tolerance 1e-8). ĝ₀ is the unit gradient of the field
-before: of −D0 for the first solve, of the last τ after that.
+(tolerance 1e-8), as `streamlines.fitted_field` does from the WM side.
+The residuals are kept as a sparse matrix A; if AᵀA needs too much
+memory, it is applied as two products. The preconditioner is pyamg on the
+pull's own normal matrix, which is a 7-point graph Laplacian.
 
-- **Pull**, on every 6-neighbour edge (i, j) of Ω along axis a:
-  [(τ_j − τ_i)/h_a − ĝ₀·e_a] / σ_p, with ĝ₀ at the edge's midpoint.
-  An edge from a voxel i to a neighbour outside the surface crosses the
-  surface at the fraction θ of its length (from φ, linear): its residual
-  is √θ [(0 − τ_i)/(θ h_a) − ĝ₀·e_a] / σ_p. The edge form has no
+A voxel of Ω closer to the surface than 0.05 voxel is not an unknown: its
+τ is −D0. So no boundary edge is shorter than that.
+
+ĝ₀ is the unit direction in which the field before rises: ĝ_D0 for the
+first solve; after that the unit gradient of the last τ (central
+differences; the three-point derivative next to the surface). At an
+edge's midpoint it is the mean of its two ends, made unit again.
+
+- **Pull**, on every 6-neighbour edge of Ω from voxel i to voxel j, with
+  u the unit vector from i to j and h_u the voxel size along it:
+  [(τ_j − τ_i)/h_u − ĝ₀·u] / (√2 σ_p). An edge from a voxel i to a
+  neighbour outside the surface, with the crossing at θ:
+  √θ [(0 − τ_i)/(θ h_u) − ĝ₀(i)·u] / (√2 σ_p). The edge form has no
   checkerboard mode.
 - **Alignment**, at every voxel with a data normal:
   √(κ c) (I − n̂n̂ᵀ) ∇τ, with ∇τ by central differences, and by the
-  three-point derivative with the surface crossing next to the surface.
+  three-point derivative next to the surface.
 - **Smoothness** (D2b), at every voxel whose 3 × 3 × 3 stencil is in Ω:
-  the components of P H P / (√2 σ_t), with H the Hessian of τ by second
-  differences and P = I − ĝ₀ĝ₀ᵀ.
+  the 9 components of P H P / (√2 σ_t), with H the Hessian of τ by
+  second differences and P = I − ĝ₀ĝ₀ᵀ.
 - **Equal volume** (D2c), at the same voxels: √w_eq (tr H − 2 ĝ₀ᵀHĝ₀).
 - First values, from `global_tau_energy.py` on the branch
-  `claude/tau-shell-cc08e1`: κ = 4, σ_p = log 2, σ_t = 1 mm⁻¹,
-  w_eq = 0.569 / 2 mm² (that file divides by a patch area, which does not
-  exist here; 1 mm² in its place is this plan's choice).
-- The stages: D2a pull and alignment; D2b + smoothness; D2c + equal
-  volume. Each stage is run for three solves (two lags). The run reports,
-  per solve: the CG iterations, each term's share of the sum, the median
-  and largest change of τ from the solve before, and the voxels left out
-  of the second-order terms. The change is reported, not damped.
+  `claude/tau-shell-cc08e1` (read it with `git show`): κ = 4,
+  σ_p = log 2, σ_t = 1 mm⁻¹, w_eq = 0.569 / 2 mm² (that file divides by a
+  patch area, which does not exist here; 1 mm² in its place is this
+  plan's choice).
+- The stages: D2a pull and alignment, started from D0; D2b + smoothness,
+  started from D2a's result; D2c + equal volume, started from D2b's. Each
+  stage is run for three solves (two lags). The run reports, per solve:
+  the CG iterations, each term's share of the sum, the median and largest
+  change of τ from the solve before, and the voxels left out of the
+  second-order terms. The change is reported, not damped.
+- For the noise floor, D2c is also run with D1 (r = 3) in the place of D0
+  as the start and the first ĝ₀.
 
 The terms on patch thickness and on pairs of roots are left out: they
 belong to the bottom, which is not named.
@@ -417,17 +488,31 @@ D0 to D2 are read, and its details are written then.
 
 ### Columns and the unfolded volume
 
-- A column starts at each vertex of the surface's patch and follows
-  −∇τ (for R1 and R2, the gradient of the fraction) into the tissue:
-  second-order steps of 0.04 mm, trilinear gradient, to a depth of 4.5 mm
-  or the edge of Ω. It records τ at each step and the step where it
-  enters the WM label. Columns along which τ is not monotone are counted.
-- Position on the surface: `viewer.flatmap.patch_flat_map` (LSCM) of the
-  geodesic disc of 5 mm round the vertex nearest the centre voxel's
-  closest surface point, with `distortion` reported.
+- The tracer is new code (`streamlines.descend` stops at the first WM
+  sample and near box faces, so it is not used). A column starts at each
+  vertex of the surface's patch (the 5 mm disc) and follows −∇τ (for R1
+  and R2, the gradient of the fraction) into the tissue: second-order
+  steps of 0.04 mm, to a path length of 4.5 mm or the edge of Ω. The
+  gradient is trilinear from the voxel gradients; for this only, τ is
+  continued two voxels outside the surface as + the distance to it (and
+  the fractions by their nearest value), so that the gradient exists at
+  the surface. The column records its coordinate (τ or the fraction) at
+  each step, and the step where it enters the WM label (the label of the
+  nearest voxel); it goes on past that step. Columns along which the
+  coordinate is not monotone are counted.
+- Position on the surface: `viewer.flatmap.patch_flat_map` (LSCM) of that
+  disc, with `distortion` reported. Its inputs (the edge graph of
+  `mesh_graph`, the vertex-to-face table, vertices in mm) are as
+  `viewer/flatmap.py` builds them.
 - The unfolded volume: for each column, the three echoes at equal steps
-  of depth (0.04 mm, 0 to 4.5 mm), found by interpolation along the path.
-  For views it is put on a 0.16 mm grid of the flat position.
+  of its coordinate, found by interpolation along the path: steps of
+  0.04 mm from 0 to 4.5 mm for D0, D1 and D2; steps of 1/60 from 0 to 1
+  for R1 and R2. For views it is put on a 0.16 mm grid of the flat
+  position.
+- The thickness fraction of a column of D0, D1 or D2 is its depth over
+  its depth at the WM event. With it, every candidate also has a
+  coordinate from 0 to 1, and the measures below that say "as a fraction"
+  use it (R1 and R2 use their own).
 - "With the trend removed" means the log echo minus `orient`'s local
   level.
 
@@ -436,29 +521,35 @@ D0 to D2 are read, and its details are written then.
 Each candidate's files carry a code letter; the key is a separate file,
 so that the views can be shown with the candidates not named.
 
-- Unfolded sections (depth against position, along the two axes of the
-  flat map through the centre) and maps at depths of 0.5, 1.0, 1.5, 2.0
-  and 2.5 mm, echoes 2 and 3 with the trend removed.
-- How much of the image depth explains: 1 − (mean variance within a depth
-  bin of 0.08 mm) / (variance), per echo, over the patch's columns down
-  to the WM event.
-- Its guards: the share of Ω's patch voxels where τ's gradient and D0's
-  have a negative dot product (a fold); columns that are not monotone;
-  the angle between ∇τ and n̂ where c ≥ 0.7 (median and 90th percentile).
+- Unfolded sections (the coordinate against position, along the two axes
+  of the flat map through the centre) and maps at the fractions 0.2, 0.4,
+  0.6 and 0.8, echoes 2 and 3 with the trend removed. For D0, D1 and D2
+  also maps at depths of 0.5, 1.0, 1.5, 2.0 and 2.5 mm.
+- How much of the image the coordinate explains: 1 − (mean variance
+  within a bin) / (variance), per echo, over the patch's columns from the
+  surface to the WM event, as a fraction in 40 bins. For D0, D1 and D2
+  also in depth bins of 0.08 mm.
+- Its guards: the share of the patch's voxels where ∇τ·ĝ_D0 < 0 (a fold;
+  for R1 and R2 the gradient of the fraction, with the sign turned);
+  columns that are not monotone; the acute angle between ∇τ and n̂ where
+  c ≥ 0.7 (median and 90th percentile).
 - The darkest band: each column's echo 3 profile with the trend removed,
   averaged over the columns within 0.5 mm on the flat map; its interior
   minimum within 0.6 mm of the pooled profile's interior minimum. Columns
-  with no interior minimum there are counted, not forced. Reported: the
-  spread (IQR) of the minimum's depth, and its rank correlation with the
-  surface's mean curvature smoothed at 1 mm. The sign of that correlation
-  is the equal-volume test.
-- Level shifts: the difference in the minimum's depth between columns
-  less than 0.3 mm apart; the share above 0.16 and above 0.32 mm.
-- The scale: |∇τ| over the patch (median, 5th and 95th percentiles), and
-  depth against path length along the columns.
-- The depth at the WM event, as a map on the flat position.
-- The noise floor: for D2, the difference between the start from D0 and a
-  start from D1; for all, the box against the larger box. A difference
+  with no interior minimum there are counted, not forced. The window is
+  in mm of path length. Reported, as a fraction for every candidate: the
+  spread (IQR) of the minimum's coordinate, and its rank correlation with
+  the surface's mean curvature (`frame.mesh_curvatures`) smoothed at
+  1 mm. The sign of that correlation is the equal-volume test.
+- Level shifts: the difference in the minimum's path length between
+  columns less than 0.3 mm apart on the flat map; the share above 0.16
+  and above 0.32 mm.
+- For D0, D1 and D2 only. The scale: |∇τ| over the patch (median, 5th
+  and 95th percentiles), and depth against path length along the
+  columns. The depth at the WM event, as a map on the flat position.
+- The noise floor: for D2c, the difference between the start from D0 and
+  the start from D1; for D1, its difference from D0 at r = 1; for all,
+  the box against the larger box. A difference
   between candidates below it is not a difference.
 - Time, peak memory, and the cost at 50 µm for a whole brain by analysis
   (operations and memory per voxel, and what a block needs from its
@@ -466,40 +557,63 @@ so that the views can be shown with the candidates not named.
 
 ## Work items
 
-Each item is its own branch and PR. Scripts are in `prototypes/scripts/`
-and take their paths as arguments. One file has one owner, so that
-sub-agents can work at the same time.
+Scripts are in `prototypes/scripts/` and take their paths as arguments.
+One file has one owner, so that sub-agents can work at the same time.
+
+Branches. Each item is its own branch and PR, and no PR is merged by the
+coordinator. A later item needs the earlier item's files, so its branch
+is made by `start-task` (from `main`), then the earlier item's branch is
+merged into it, and its PR's base is the earlier item's branch. When the
+user merges the earlier PR, the later PR is retargeted to `main`.
 
 1. **The patch** (first, alone; the others read its outputs).
    - `patch_lib.py`: the conventions above as code: reading the crop and
-     the run record, sampling, the plane and sphere fields of the code
-     checks.
-   - `patch_crop.py`: the copy of the edits file; the crop
-     (`crop.write_crop`) of both boxes; the near ribbon, as the arrival
-     at most 5 mm from the centre voxel through the cortex label
-     (`fronts.march`, identity metric, the cortex label as the mask).
-   - `patch_first_look.py`: the two scratch scripts of the first look
-     (`scratch/outside-in/proto.py` and `patch.py`), tidied.
-   - Done: the crop set, the patch mask and its volume, and the three
-     plane views with the patch outlined.
-2. **The surfaces.** In parallel after item 1:
-   - `patch_surface_s0.py` and `patch_surface_s1.py` (one owner; S1 reads
-     S0's field);
-   - `antialias.thin_plate`'s `free` mask with its tests, as its own PR
-     to the package; then `patch_surface_s2.py`;
-   - `patch_surface_s3.py`;
-   - `patch_surface_measures.py`: the measures and figures of step 1.
-   - Each surface run writes `field.nii.gz`, `surface.surf.gii` and
-     `run.json`. S2 and S3 read S1's `m.nii.gz`.
+     the run record, the labels with the edits applied, sampling, the
+     three-point derivative, the plane and sphere fields of the code
+     checks. Later items do not change it; an addition that a later item
+     needs goes into that item's own lib file.
+   - `patch_crop.py`: the copies of the edits and noise files; the crop
+     (`crop.write_crop`) of both boxes; the patch, as the cortex voxels
+     that `fronts.march` (identity metric, the cortex label as the mask,
+     the centre voxel as the seed) reaches within 5 mm. If the centre
+     voxel is not cortex after the edits, the coordinator asks.
+   - `patch_first_look.py`: `scratch/outside-in/patch.py` on the crop,
+     with this patch in the place of its ball. The whole-hemisphere
+     script (`proto.py`) is not ported; its numbers stay as quoted above.
+   - Done: the crop set, the patch mask and its volume, the three plane
+     views with the patch outlined, and the first-look figures.
+2. **The surfaces.** The coordinator first writes `patch_surface_lib.py`
+   (the band, the specks, the surface writer, the surface's disc). Then,
+   in parallel, one sub-agent each:
+   - `patch_surface_s0.py` and `patch_surface_s1.py` (S1 reads S0's
+     field);
+   - `patch_surface_s3.py` (it reads S1's m: written against the file's
+     format, run when S1 has run);
+   - `patch_surface_measures.py` (written against the formats, run when
+     the surfaces exist);
+   - `antialias.thin_plate`'s `unsigned` mask with its tests: a branch of
+     its own from `main` and its own PR, since it is a change to the
+     package.
+   - `patch_surface_s2.py`: a branch of its own, with item 2's branch and
+     the `unsigned` branch merged into it; PR base item 2's branch.
+   - Each surface run writes `field.nii.gz`, `surface_step-NNN.surf.gii`
+     and `run.json`; `key.json` in the surfaces' directory maps the step
+     numbers to the candidates.
    - Done: all candidates on both boxes, the measures and views, and the
      results file.
-3. **τ.** In parallel, on S0 as soon as item 2 has it; again on the
-   chosen surface when the planning session names it:
+3. **τ.** The coordinator first writes `patch_tau_lib.py` (Ω, the
+   three-point stencils as matrices, the continuation outside the
+   surface, the τ file). Then, in parallel, one sub-agent each, on S0 as
+   soon as item 2 has it; the runs are repeated on the chosen surface
+   when the planning session names it:
    - `patch_tau_d0.py` (D0 and R1); `patch_tau_r2.py`; `patch_tau_d1.py`;
      `patch_tau_d2.py`;
-   - `patch_columns.py`: the columns, the flat map, the unfolded volume;
-   - `patch_tau_measures.py`: the measures and figures of step 2.
-   - Each τ run writes `tau.nii.gz` and `run.json`.
+   - `patch_columns.py`: the tracer, the flat map, the unfolded volume
+     (written against the τ file's format, run when the fields exist);
+   - `patch_tau_measures.py` (written against the columns' format, run
+     last).
+   - Each τ run writes `tau.nii.gz` (R1 and R2: `fraction.nii.gz`) and
+     `run.json`.
    - Done: all candidates on S0 and the chosen surface, both boxes, the
      measures and views, and the results file.
 4. **D3**, after the results of item 3 are read.
@@ -508,41 +622,48 @@ sub-agents can work at the same time.
 
 ## How the work is run
 
-A coordinator session implements the work items, with sub-agents for the
-parallel parts. The session that wrote this plan (the planning session)
-answers its questions and reads its results. The user sees the results
-through the planning session.
+A coordinator session implements work items 1 to 3, with sub-agents for
+the parallel parts. The session that wrote this plan (the planning
+session) answers its questions and reads its results. The user sees the
+results through the planning session, and gives decisions through it.
 
 - **The coordinator** follows the project's workflow (`CLAUDE.md`, the
   `start-task`, `parallel-agents` and `ship` skills): one worktree and
-  branch per item, one dependency sync before sub-agents start, sub-agents
-  with no git writes, every sub-agent diff read before the checks, PRs
-  opened without waiting, no merge.
-- **Results, not conclusions.** For items 2 and 3 the coordinator writes
+  branch per item, one dependency sync before sub-agents start,
+  sub-agents with no git writes, every sub-agent diff read before the
+  checks, PRs opened without waiting, no merge. Prototype scripts need no
+  tests of their own beyond the code checks of this plan; the package
+  change does.
+- **Results, not conclusions.** For each item the coordinator writes
   `results.md` in the item's scratch directory: what was run, the tables
   of the measures, the list of figures, every deviation from this plan,
   every failure, and every assumption it made. It does not rank the
   candidates, change a setting to improve a result, or leave a failed run
   out. The planning session interprets the results and writes the report.
-- **Questions go to the planning session**, by a message to it, with the
-  item, the file, what the plan says, what was found, and the choices.
-  The coordinator goes on with the parts that the question does not
-  block. It asks when:
+- **Questions go to the planning session**, not to the user: a message
+  to the session that the start brief names (`SendMessage` with that
+  session's id). A question gives the item, the file, what the plan says,
+  what was found, and the choices. The coordinator goes on with the parts
+  that the question does not block, and records an assumption that it
+  works under meanwhile. It asks when:
   - the plan is unclear or two parts of it disagree;
   - a named function does not do what the plan says;
   - a code check fails, or a result looks wrong and the cause is not a
     bug that it can show;
   - a step needs a new dependency, a change to the package beyond the
-    `free` mask, or a change to a format;
+    `unsigned` mask, a smaller domain, or a change to a format;
   - a run would need more than 16 GB or 30 minutes;
-  - anything would write to `~/data/baillarger` or to the user's edits
-    file, or would start or change a viewer that the user has open.
-- **Stops.** After item 1's PR: a message, and go on. After item 2's
-  results: a message; item 3 goes on with S0 and waits for the chosen
-  surface. After item 3's results: stop.
-- **Runs.** Heavy runs go under `scripts/memguard`, one at a time, with a
-  cap of about 1.5 × the expected peak. The boxes are small (4.3 and
-  9.6 million voxels), so most runs are not heavy; two small measured
+  - anything would write to `~/data/baillarger` or to the directory of
+    the user's edits file, or would start, stop or change a viewer that
+    is running.
+- **Stops.** The end of a coordinator's turn sends its last message to
+  the planning session. After item 1's PR: a message, and go on. After
+  item 2's results: a message with the path of `results.md`; item 3 goes
+  on with S0 and waits for the chosen surface, which arrives as a message
+  from the planning session. After item 3's results: stop.
+- **Runs.** Heavy runs go under `scripts/memguard <whole GB>`, one at a
+  time, with a cap of about 1.5 × the expected peak. The boxes are small
+  (4.5 and 9.3 million voxels), so most runs are not heavy; two small
   runs may go at the same time.
 
 ## The user's decisions (2026-12-17)
