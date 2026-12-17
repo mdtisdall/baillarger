@@ -447,7 +447,9 @@ edge's midpoint it is the mean of its two ends, made unit again.
   stage is run for three solves (two lags). The run reports, per solve:
   the CG iterations, each term's share of the sum, the median and largest
   change of τ from the solve before, and the voxels left out of the
-  second-order terms. The change is reported, not damped.
+  second-order terms. The change is reported, not damped. τ is written
+  after every solve (`tau_stage-<a|b|c>_solve-<n>.nii.gz`), so that the
+  field's evolution can be shown.
 - For the noise floor, D2c is also run with D1 (r = 3) in the place of D0
   as the start and the first ĝ₀.
 - The grid check. D2c is run two times in a small box (the centre ± 56
@@ -671,11 +673,28 @@ results through the planning session, and gives decisions through it.
   - anything would read the user's label edits, write to
     `~/data/baillarger`, or start, stop or change a viewer that is
     running.
+- **Intermediate results go to the user as they come, and nothing waits
+  for the user.** The coordinator sends the planning session a message
+  with the paths at each of these points, and goes on at once:
+  - the patch: the plane views with the patch outlined;
+  - each surface candidate as soon as it exists: its surface file and its
+    outlines over echoes 1 and 2 in the three planes through the centre;
+  - each τ field as soon as it exists: its level lines (every 0.25 mm)
+    over echo 2 in the same three planes, with the surface. For D2, the
+    same figure after every solve, so that the evolution through the
+    stages and lags is seen, and a figure of the change from the solve
+    before;
+  - each unfolded volume as soon as it exists: the two sections through
+    the centre.
+  The planning session shows these to the user (the figures, and the
+  surfaces in a viewer that it starts on the scratch outputs), with what
+  it reads in them. The user's remarks go back to the coordinator as
+  messages from the planning session.
 - **Stops.** The end of a coordinator's turn sends its last message to
-  the planning session. After item 1's PR: a message, and go on. After
-  item 2's results: a message with the path of `results.md`; item 3 goes
-  on with S0 and waits for the chosen surface, which arrives as a message
-  from the planning session. After item 3's results: stop.
+  the planning session. After item 1's PR and after item 2's results
+  (with the path of `results.md`): a message, and go on. Item 3 runs on
+  S0 as soon as it exists, and on the chosen surface when the planning
+  session names it. After item 3's results: stop.
 - **Runs.** Heavy runs go under `scripts/memguard <whole GB>`, one at a
   time, with a cap of about 1.5 × the expected peak. The boxes are small
   (4.5 and 9.3 million voxels), so most runs are not heavy; two small
@@ -697,9 +716,10 @@ results through the planning session, and gives decisions through it.
 6. The labels are used with no label edits of the user's.
 7. The branches stack, so that the work does not wait for the user's
    review of a PR.
-8. The user names the surface that τ runs on, after the planning
-   session's reading of the surface results. This is the one step that
-   waits for the user.
+8. The user sees the intermediate results as they come (the surfaces,
+   the τ fields and how they evolve), and no step waits for the user's
+   approval. The planning session names the surface that τ runs on and
+   says why; if the user names another, the τ runs are repeated on it.
 9. D1 starts at the surface itself (a start time per seed voxel in the
    marcher).
 10. D2 has a grid check at half the voxel size.
