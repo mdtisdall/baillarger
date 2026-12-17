@@ -206,8 +206,8 @@ of outside − 0.5.
 - Roughness: the angle between neighbouring normals (the white surface's
   1.5°/3.7° is the reference). `mesh_checks.check_mesh` must report no
   crossing.
-- Points on the pial edge that the user marks in the patch: the median
-  offset and the share within one voxel.
+- Where the candidates disagree by more than about a voxel: points on the
+  pial edge that the user marks there, with each candidate's offset.
 - Self-consistency: echo 1 against echo 2; the box against the larger box.
 
 ## Step 2: τ
@@ -356,10 +356,14 @@ and take their paths as arguments. A report with its figures follows items
 5. What goes into the package, with format specs (BIDS names, sidecars),
    is decided from the results.
 
-## Open questions for the user
+## The user's decisions (2026-12-17)
 
-1. Is the patch right: the cortex connected to the centre within 5 mm
-   through the cortex label?
-2. May R1 and R2 name the WM label's face as a bottom, as references only?
-3. Will you mark points on the pial edge in the patch for the surface
-   comparison, or should the comparison rest on the edge profile alone?
+1. The patch is the cortex connected to the centre within 5 mm of path
+   through the cortex label.
+2. R1 and R2 may name the WM label's face as a bottom, as references
+   only. Neither becomes the model.
+3. The surface candidates are compared by the edge profile and their
+   offsets first. The user marks points on the pial edge only where the
+   candidates disagree by more than about a voxel.
+4. Fused sulci are out of the plan for now. The work starts on this patch
+   only.
