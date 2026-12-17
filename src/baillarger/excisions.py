@@ -41,6 +41,7 @@ from baillarger.bids import (
     derivative_path,
     entities,
     provenance,
+    read_sidecar,
     sidecar_path,
     sources,
     write_sidecar,
@@ -654,6 +655,22 @@ def write_excisions(
             **common,
         ),
     )
+    return p
+
+
+def excision_map(labels: Path) -> Path | None:
+    """The excision map that write_excisions wrote with the input labels at
+    labels, or None if labels is not an excised aseg with its map next to it.
+    Raises ValueError if the two files are not of the same run."""
+    tail = "_desc-excised_dseg.nii.gz"
+    if not labels.name.endswith(tail):
+        return None
+    p = labels.with_name(labels.name.removesuffix(tail) + "_desc-excisions_mask.nii.gz")
+    if not p.exists():
+        return None
+    a, b = (read_sidecar(sidecar_path(x), EXCISIONS_SPEC) for x in (labels, p))
+    if a["Provenance"] != b["Provenance"]:
+        raise ValueError(f"{p.name} is not of the same run as {labels.name}")
     return p
 
 

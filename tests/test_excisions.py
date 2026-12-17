@@ -494,6 +494,21 @@ def test_the_command_writes_the_bids_files(tmp_path: Path) -> None:
     )
 
 
+def test_the_map_of_an_excised_aseg_is_of_the_same_run(tmp_path: Path) -> None:
+    a, f, f1, f3, _, _ = write_inputs(tmp_path / "in")
+    p = excisions.write_excisions(a, f, f1, f3, "R", tmp_path / "deriv")
+    assert excisions.excision_map(p["dseg"]) == p["mask"]
+    assert excisions.excision_map(a) is None
+    side = bids.sidecar_path(p["mask"])
+    d = json.loads(side.read_text())
+    d["Provenance"]["Created"] = "2026-01-01T00:00:00-05:00"
+    side.write_text(json.dumps(d))
+    with pytest.raises(ValueError, match="same run"):
+        excisions.excision_map(p["dseg"])
+    p["mask"].unlink()
+    assert excisions.excision_map(p["dseg"]) is None
+
+
 def test_the_command_refuses_bad_inputs(tmp_path: Path) -> None:
     a, f, f1, f3, aseg, _ = write_inputs(tmp_path / "in")
     out = tmp_path / "deriv"

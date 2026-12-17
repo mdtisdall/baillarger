@@ -30,16 +30,18 @@ until it is answered, so that its kind does not change how the reviewer looks
 
 Routes (Review.get, Review.post), JSON:
 - GET /review/queue: the session's sites (or the ranked sites before a
-  session), each {id, kind, rank, score, size, state}; the session; the label
+  session), each {id, kind, rank, score, size, excised, state}; the session; the label
   classes of a scribble; the grid's affine; the log's path; editing and
   edits (Editing, below); corrected (No correction, below);
   regenerate_command and regenerate_off (Regenerate, below);
   outputs_changed (Outputs replaced, below). size: a contact site's size as
   text (the wall's voxels, the piece's area or the loop's length), or null.
+  excised: the excised voxels near the site (wm-sites/1), or null (no excision
+  map, or a random site before its answer).
 - POST /review/session {random_share, seed} or {resume: true}.
 - GET /review/next[?site=i,j,k]: the next site not shown (or the site named);
   the log records it as shown. {site: {id, kind, rank, voxel, mm,
-  proposal, move, wall, length_mm, area_mm2, beyond}} or {site: null} when the
+  proposal, move, wall, length_mm, area_mm2, beyond, excised}} or {site: null} when the
   session has no site left. wall: the wall's voxels [[i, j, k], ...] of a
   contact-handle site, and move: fill or cut (apply-wall, below). length_mm,
   area_mm2 and beyond (the names of the labels past the border): the columns
@@ -975,6 +977,7 @@ class Review:
             rank=None if rnd else r["rank"],
             score=r.get("score"),
             size=None if rnd else _size(r),
+            excised=None if hide else r.get("excised"),
             state=state,
         )
 
@@ -1047,6 +1050,7 @@ class Review:
                 length_mm=None if rnd else r.get("length_mm"),
                 area_mm2=None if rnd else r.get("area_mm2"),
                 beyond=None if not beyond else _names(beyond),
+                excised=None if rnd else r.get("excised"),
             )
         )
 

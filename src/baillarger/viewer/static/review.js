@@ -246,9 +246,9 @@ function table() {
   const rows = R.sites.map(s => {
     const kind = s.kind === null ? "site" : s.kind;   // a random site before its answer: no kind
     return `<tr data-id="${esc(s.id)}" class="${R.cur && R.cur.id === s.id ? "cur" : ""}"><td>${esc(s.id)}</td><td style="text-align:left">${esc(kind)}</td>
-      <td>${s.rank ?? ""}</td><td>${s.size ?? (s.score === null || s.score === undefined ? "" : Number(s.score).toFixed(3))}</td><td class="st-${s.state.replace(" ", "")}">${s.state}</td></tr>`;
+      <td>${s.rank ?? ""}</td><td>${s.size ?? (s.score === null || s.score === undefined ? "" : Number(s.score).toFixed(3))}</td><td>${s.excised ? "yes" : ""}</td><td class="st-${s.state.replace(" ", "")}">${s.state}</td></tr>`;
   }).join("");
-  $("rvtable").innerHTML = `<table><tr><th>site</th><th style="text-align:left">kind</th><th>rank</th><th>size or score</th><th>state</th></tr>${rows}</table>`;
+  $("rvtable").innerHTML = `<table><tr><th>site</th><th style="text-align:left">kind</th><th>rank</th><th>size or score</th><th title="cut-out voxels near the site: these sites are last in the queue">at an excision</th><th>state</th></tr>${rows}</table>`;
   for (const tr of $("rvtable").querySelectorAll("tr[data-id]")) tr.onclick = () => open(tr.dataset.id);
 }
 async function refresh() {
@@ -286,7 +286,7 @@ function show(site) {   // the site is shown (the server recorded it): move ther
   R.api.crossHere(mm); R.api.update();
   site.by = site.wall ? bySlice(site.wall.map(v => ["wall", v])) : null;
   $("rvsite").style.display = ""; $("rvsname").textContent = `site ${site.id}` + (site.kind ? ` (${site.kind})` : "") +
-    (site.proposal ? `, proposed: ${site.proposal}` : "") + contactText(site);
+    (site.proposal ? `, proposed: ${site.proposal}` : "") + contactText(site) + (site.excised ? "; at an excision" : "");
   for (const b of document.querySelectorAll("#rvsite button[data-choice]")) {
     b.style.outline = ""; b.style.display = offered(b.dataset.choice) ? "" : "none";
     if (b.dataset.choice === "apply-wall" && site.move) b.textContent = `7 ${APPLY_TEXT[site.move]}`;

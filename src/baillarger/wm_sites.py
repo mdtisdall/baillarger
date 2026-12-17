@@ -52,6 +52,12 @@ On a segmentation without the topology correction, the contact with the cortex
 each with the wall of voxels that closes it, its small pieces and the border
 loops of its largest piece. The walls' voxels are in a file of their own.
 
+If the input labels are an excised aseg with its excision map
+(baillarger.excisions), each site has the count of excised voxels within
+EXCISION voxels (a cube) of its centre. The sites with any are last in the
+queue: the cut faces of a specimen are ragged, and their many sites say little
+about the intact tissue.
+
 Random sites are a second kind of site (random_sites, read_random_sites):
 vertices of the surface that are drawn with equal weight, not ranked. They are
 not written to a file: n and the seed give the same sites again.
@@ -90,13 +96,14 @@ from baillarger.contact_sites import (
     sheet_parts,
 )
 from baillarger.decimate import CHUNK, normals
+from baillarger.excisions import excision_map
 from baillarger.fix_diff import read_table
 from baillarger.label_edits import read_with_sidecar
 from baillarger.labels import CORTEX_LABEL, OUTSIDE, TO_OUTSIDE
 from baillarger.mesh import edge_points
 from baillarger.mesh_checks import FOLD_COS, edge_face_pairs, edge_folds, pair_cosines
 from baillarger.timing import log_to_stderr
-from baillarger.white_dseg import DSEG_SPEC, output_paths, surface_dseg
+from baillarger.white_dseg import DSEG_SPEC, input_labels, output_paths, surface_dseg
 from baillarger.white_surf import SURF_SPEC, WhiteSurface
 
 type Float = npt.NDArray[np.float64]
@@ -108,6 +115,7 @@ FIX = 4  # voxels (a cube): fixes counted round a site
 TISSUE = 3  # voxels (a cube): labels outside the mask that name its tissue
 CONTACT = 4  # voxels (a cube): the window of the piece counts
 CORE = 2  # voxels (a cube): where thickness and gap are read
+EXCISION = 6  # voxels (a cube): excised voxels counted round a site
 CORTEX = (3, 42)  # FreeSurfer LUT: left and right cerebral cortex
 #: outside (0) and the labels that the dseg step sets to outside (TO_OUTSIDE:
 #: CSF, the ventricles and the choroid plexus), which a dseg written before
@@ -143,6 +151,7 @@ COLUMNS = (
     "length_mm",
     "area_mm2",
     "beyond",
+    "excised",
 )
 #: the integer columns of the table
 _INTS = tuple(
@@ -156,8 +165,10 @@ _INTS = tuple(
 )
 #: the columns of the contact's sites: a table written before them has none
 _CONTACT = ("move", "length_mm", "area_mm2", "beyond")
+#: the columns that a table written before them does not have
+_LATER = (*_CONTACT, "excised")
 #: the columns that can be n/a (None in a row)
-_OPTIONAL = ("crease_angle", "proposal", *_CONTACT)
+_OPTIONAL = ("crease_angle", "proposal", *_LATER)
 #: the contact's columns of a site of another kind
 NO_CONTACT: dict[str, Any] = dict.fromkeys(_CONTACT)
 #: the crease columns of a site with no crease
@@ -196,6 +207,8 @@ SITES_SPEC = SidecarSpec(
         Key("CoreVoxels", "integer", True, "half-side of the thickness window"),
         Key("MinWallVoxels", "integer", True, "smallest wall of a handle-fix site"),
         Key("SitesByKind", "object", True, "rows of the table, by kind"),
+        Key("ExcisionVoxels", "integer", False, "half-side of the excision window"),
+        Key("ExcisionSites", "integer", False, "sites with excised voxels near"),
         Key("WallsFile", "string", False, "the voxels of the handle sites' walls"),
         Key("ContactHandles", "integer", False, "handles of the contact"),
         Key(
@@ -540,15 +553,28 @@ def contact_rows(
     return out
 
 
+def count_excised(r: dict[str, Any], excised: Bool | None) -> int | None:
+    """The excised voxels (excised: the excision map) within EXCISION voxels of
+    the centre of the site r; None with no map."""
+    if excised is None:
+        return None
+    c = np.array([r["i"], r["j"], r["k"]], np.int64)
+    return int(_window(excised, c, EXCISION).sum())
+
+
 def queue(
     misfacing_rows: list[dict[str, Any]],
     fix_rows: list[dict[str, Any]],
     crease_rows: list[dict[str, Any]] | None = None,
     contact: list[dict[str, Any]] | None = None,
+    excised: Bool | None = None,
 ) -> list[dict[str, Any]]:
     """The queue: override sites (by fix id), then the contact's sites, the
     misfacing sites and the crease sites (each in their order), then the
-    handle-fix sites (larger walls first; ties: by fix id), ranked from 1."""
+    handle-fix sites (larger walls first; ties: by fix id), ranked from 1. With
+    an excision map (excised), the sites other than overrides that have
+    excised voxels near (count_excised) come after all the others, in the same
+    order among themselves."""
     over = sorted(
         (r for r in fix_rows if r["kind"] == "override"), key=lambda r: r["fix"]
     )
@@ -557,6 +583,8 @@ def queue(
         key=lambda r: (-r["wall"], r["fix"]),
     )
     rows = over + list(contact or []) + misfacing_rows + list(crease_rows or []) + hand
+    rows = [dict(r, excised=count_excised(r, excised)) for r in rows]
+    rows.sort(key=lambda r: r["kind"] != "override" and bool(r["excised"]))
     return [dict(r, rank=k) for k, r in enumerate(rows, 1)]
 
 
@@ -585,11 +613,14 @@ class _Loaded:
     fx: npt.NDArray[np.integer[Any]]
     filled: tuple[int, ...]
     contact: Bool | None  # per face, whether it is in the contact
+    excisions: Path | None  # the excision map of the input labels
+    excised: Bool | None  # its voxels
 
 
 def _load(surf: Path) -> _Loaded:
     """The surface at surf, its corrected segmentation and its fixes (named in
-    its sidecar's Sources)."""
+    its sidecar's Sources), and the excision map of the input labels, if there
+    is one."""
     side = read_sidecar(sidecar_path(surf), SURF_SPEC)
     dseg = surface_dseg(side)
     fixes = output_paths(dseg)["fixes"]
@@ -599,6 +630,13 @@ def _load(surf: Path) -> _Loaded:
     seg = dv.read(tuple(slice(0, n) for n in dv.shape))
     fx = fv.read(tuple(slice(0, n) for n in fv.shape))
     filled = tuple(int(x) for x in side["FilledLabels"])
+    emap = excision_map(input_labels(dseg))
+    excised = None
+    if emap is not None:
+        ev = open_volume(emap)
+        if ev.shape != dv.shape:
+            raise ValueError(f"{emap.name}: grid {ev.shape}, not {dv.shape}")
+        excised = ev.read(tuple(slice(0, n) for n in ev.shape)) != 0
     return _Loaded(
         side,
         dseg,
@@ -611,6 +649,8 @@ def _load(surf: Path) -> _Loaded:
         fx,
         filled,
         None if W.contact is None else W.contact_faces,
+        emap,
+        excised,
     )
 
 
@@ -649,6 +689,7 @@ def random_sites(
     seg: npt.NDArray[np.integer[Any]],
     filled: tuple[int, ...],
     fixes: npt.NDArray[np.integer[Any]],
+    excised: Bool | None = None,
 ) -> list[dict[str, Any]]:
     """n random sites: n different vertices of the surface (v_vox, in voxels
     of seg's grid), each with the same weight. The vertices are
@@ -669,6 +710,7 @@ def random_sites(
         )
         row.update(measure(seg, mask, fixes, c))
         row.update(fix=0, wall=0, **NO_CREASE, **NO_CONTACT)
+        row.update(excised=count_excised(row, excised))
         rows.append(row)
     return rows
 
@@ -677,7 +719,7 @@ def read_random_sites(surf: Path, n: int, seed: int) -> list[dict[str, Any]]:
     """The random sites (random_sites) of the white surface at surf, with its
     corrected segmentation and fixes loaded as write_sites loads them."""
     L = _load(surf)
-    return random_sites(L.v_vox, n, seed, L.seg, L.filled, L.fx)
+    return random_sites(L.v_vox, n, seed, L.seg, L.filled, L.fx, L.excised)
 
 
 def write_sites(surf: Path, out: Path | None = None) -> dict[str, Path]:
@@ -695,9 +737,11 @@ def write_sites(surf: Path, out: Path | None = None) -> dict[str, Path]:
     if table_path.exists():
         fix_rows = fix_sites(read_table(table_path), L.seg, filled, L.fx)
         extra = [table_path]
+    if L.excisions is not None:
+        extra.append(L.excisions)
     found = _contact(L, S.rows + S.crease_rows + fix_rows)
     walls, crows = found if found else (HandleWalls([], 0, 0), [])
-    rows = queue(S.rows, fix_rows, S.crease_rows, crows)
+    rows = queue(S.rows, fix_rows, S.crease_rows, crows, L.excised)
     p = sites_paths(surf, out)
     p["table"].parent.mkdir(parents=True, exist_ok=True)
     dat = surf.with_name(surf.name.removesuffix(".surf.gii") + ".dat")
@@ -705,7 +749,9 @@ def write_sites(surf: Path, out: Path | None = None) -> dict[str, Path]:
         fh.write("\t".join(COLUMNS) + "\n")
         for r in rows:
             fh.write("\t".join(_cell(r[c]) for c in COLUMNS) + "\n")
-    ranks = [r["rank"] for r in rows if r["kind"] == "contact-handle"]
+    # the queue can change the order of the handle sites; a site is its voxel
+    rank = {(r["i"], r["j"], r["k"]): r["rank"] for r in rows}
+    ranks = [rank[r["i"], r["j"], r["k"]] for r in crows[: len(walls.walls)]]
     vox = np.zeros(sum(len(w.voxels) for w in walls.walls), WALL_DTYPE)
     if len(vox):
         ijk = np.concatenate([w.voxels for w in walls.walls])
@@ -717,6 +763,10 @@ def write_sites(surf: Path, out: Path | None = None) -> dict[str, Path]:
         if found
         else {}
     )
+    if L.excised is not None:
+        counts.update(
+            ExcisionVoxels=EXCISION, ExcisionSites=sum(bool(r["excised"]) for r in rows)
+        )
     write_sidecar(
         p["sidecar"],
         SITES_SPEC,
@@ -756,11 +806,11 @@ def read_sites(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     side = read_sidecar(sidecar_path(path), SITES_SPEC)
     lines = path.read_text().splitlines()
     head = lines[0].split("\t")
-    if tuple(head) not in (COLUMNS, COLUMNS[: -len(_CONTACT)]):
+    if tuple(head) not in (COLUMNS, COLUMNS[:-1], COLUMNS[: -len(_LATER)]):
         raise ValueError(f"{path.name}: columns {head} are not {list(COLUMNS)}")
     rows = []
     for line in lines[1:]:
-        d: dict[str, Any] = dict(NO_CONTACT)
+        d: dict[str, Any] = dict.fromkeys(_LATER)
         d.update(zip(head, line.split("\t"), strict=True))
         for k in COLUMNS:
             if k in _OPTIONAL and d[k] in ("n/a", None):

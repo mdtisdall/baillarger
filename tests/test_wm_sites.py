@@ -315,6 +315,29 @@ def test_the_queue_order() -> None:
         ("handle-fix", 5),
     ]
     assert [r["rank"] for r in q] == list(range(1, 8))
+    assert {r["excised"] for r in q} == {None}
+
+
+def test_the_sites_at_an_excision_are_last_but_an_override_is_not() -> None:
+    exc = np.zeros((20, 20, 20), bool)
+    exc[10, 10, 10] = True
+    h = WS.EXCISION
+
+    def row(kind: str, i: int, fix: int = 0) -> dict[str, Any]:
+        return dict(kind=kind, i=i, j=10, k=10, fix=fix, wall=20)
+
+    m = [row("misfacing", 10), row("misfacing", 10 + h), row("misfacing", 11 + h)]
+    f = [row("handle-fix", 1, 4), row("override", 10, 2)]
+    q = WS.queue(m, f, [row("crease", 9 - h)], excised=exc)
+    assert [(r["kind"], r["i"], r["excised"]) for r in q] == [
+        ("override", 10, 1),
+        ("misfacing", 11 + h, 0),
+        ("crease", 9 - h, 0),
+        ("handle-fix", 1, 0),
+        ("misfacing", 10, 1),
+        ("misfacing", 10 + h, 1),
+    ]
+    assert [r["rank"] for r in q] == list(range(1, 7))
 
 
 # ---------------------------------------------------------------- creases
