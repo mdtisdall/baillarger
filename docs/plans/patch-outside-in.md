@@ -673,23 +673,26 @@ results through the planning session, and gives decisions through it.
   - anything would read the user's label edits, write to
     `~/data/baillarger`, or start, stop or change a viewer that is
     running.
-- **Intermediate results go to the user as they come, and nothing waits
-  for the user.** The coordinator sends the planning session a message
-  with the paths at each of these points, and goes on at once:
+- **Progress goes to the user at each step, and nothing waits for the
+  user.** The purpose is that the user can see the work going and step in
+  if something looks wrong; it is a selection, not every output. At each
+  of these points the coordinator sends the planning session a message
+  with one figure, and goes on at once:
   - the patch: the plane views with the patch outlined;
-  - each surface candidate as soon as it exists: its surface file and its
-    outlines over echoes 1 and 2 in the three planes through the centre;
-  - each τ field as soon as it exists: its level lines (every 0.25 mm)
-    over echo 2 in the same three planes, with the surface. For D2, the
-    same figure after every solve, so that the evolution through the
-    stages and lags is seen, and a figure of the change from the solve
-    before;
-  - each unfolded volume as soon as it exists: the two sections through
-    the centre.
-  The planning session shows these to the user (the figures, and the
-  surfaces in a viewer that it starts on the scratch outputs), with what
-  it reads in them. The user's remarks go back to the coordinator as
-  messages from the planning session.
+  - each surface candidate when it exists: its outline over echo 1 in the
+    three planes through the centre (and its surface file);
+  - each τ candidate when it exists: its level lines (every 0.25 mm) over
+    echo 2 in the same three planes, with the surface. For D2, one figure
+    per stage with the three solves side by side, so that the evolution
+    is seen;
+  - each unfolded volume when it exists: the two sections through the
+    centre.
+  The planning session passes each on to the user in a few lines, with
+  anything that looks wrong said first, and starts a viewer on the scratch
+  outputs when a surface is worth a look in 3D. The full measures and
+  figures come with the results at the end of an item. The user's remarks
+  go back to the coordinator as messages from the planning session; a
+  remark can stop or change a step.
 - **Stops.** The end of a coordinator's turn sends its last message to
   the planning session. After item 1's PR and after item 2's results
   (with the path of `results.md`): a message, and go on. Item 3 runs on
