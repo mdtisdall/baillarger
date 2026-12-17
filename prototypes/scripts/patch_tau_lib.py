@@ -285,49 +285,39 @@ def data_normal(box: PL.PatchBox, noise_path: Path, cache: Path | None = None) -
 
 def level_figure(box: PL.PatchBox, taus: dict[str, np.ndarray], phi: np.ndarray, path: Path,
                  step: float = 0.25, top: float = 5.0, echo: int = 1, title: str = "",
-                 levels: np.ndarray | None = None) -> Path:
-    """Level lines of each field in taus (columns: the fields; rows: the three
-    planes through the centre) over one echo (0-based; default echo 2), with
-    the surface φ = 0 in cyan. Depth fields (τ ≤ 0): lines at depth step, 2
-    step, ... top mm; fractions: pass levels."""
+                 levels: np.ndarray | None = None, patch: np.ndarray | None = None) -> Path:
+    """Level lines of each field in taus (columns: the fields; rows: the
+    patch_surface_lib.VIEW_PLANES) over one echo (0-based; default echo 2),
+    zoomed to the patch plus VIEW_MARGIN_MM, with the surface φ = 0 in cyan
+    and the patch outline (yellow dashed; patch: the mask on box's grid,
+    default the crop set's patch.nii.gz). Depth fields (τ ≤ 0): lines at depth
+    step, 2 step, ... top mm; fractions: pass levels."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    names = "ijk"
-    c = box.centre
+    pm = PL.patch_mask(box) if patch is None else patch
     lv = levels if levels is not None else -np.arange(step, top + 1e-9, step)[::-1]
     nc = len(taus)
-    fig, axs = plt.subplots(3, nc, figsize=(7 * nc, 21), squeeze=False)
+    planes = SL.view_planes(box, pm)[0]
+    fig, axs = plt.subplots(len(planes), nc, figsize=(5.5 * nc, 5.5 * len(planes)), squeeze=False)
     for col, (name, tau) in enumerate(taus.items()):
-        for ax in range(3):
-            o = [d for d in range(3) if d != ax]
-            sl: list = [slice(None)] * 3
-            sl[ax] = int(c[ax])
-            t = tuple(sl)
-            ext = [box.lo[o[0]] - 0.5, box.lo[o[0]] + box.shape[o[0]] - 0.5,
-                   box.lo[o[1]] - 0.5, box.lo[o[1]] + box.shape[o[1]] - 0.5]
-            X = np.arange(box.shape[o[0]]) + box.lo[o[0]]
-            Y = np.arange(box.shape[o[1]]) + box.lo[o[1]]
-            p = axs[ax, col]
-            im = box.echoes[echo][t]
-            p.imshow(im.T, cmap="gray", origin="lower", extent=ext, vmin=0,
-                     vmax=np.percentile(im, 99.5), interpolation="nearest")
-            f = tau[t]
+        for r, v in enumerate(planes):
+            p = axs[r, col]
+            SL.draw_plane(p, v, box.echoes[echo], pm)
+            f = tau[v.t]
             if np.isfinite(f).any():
-                p.contour(X, Y, np.where(np.isfinite(f), f, np.nan).T, lv, cmap="turbo", linewidths=0.6)
-            pf = phi[t]
+                p.contour(v.X, v.Y, np.where(np.isfinite(f), f, np.nan).T, lv, cmap="turbo", linewidths=0.7)
+            pf = phi[v.t]
             if (pf > 0).any() and (pf <= 0).any():
-                p.contour(X, Y, pf.T, [0.0], colors="cyan", linewidths=0.8)
-            p.set_title(f"{name}: echo {echo + 1}, {names[ax]} = {L_CENTRE(ax)}", fontsize=10)
-            p.set_xlabel(names[o[0]])
-            p.set_ylabel(names[o[1]])
-    fig.suptitle(title or f"level lines every {step} mm, surface cyan", fontsize=12)
-    plt.tight_layout()
+                p.contour(v.X, v.Y, pf.T, [0.0], colors="cyan", linewidths=0.9)
+            p.set_title(f"{name}: echo {echo + 1}, {v.label}", fontsize=9)
+    fig.suptitle(title or f"level lines every {step} mm, surface cyan, patch yellow", fontsize=11)
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    plt.savefig(path, dpi=60)
+    plt.savefig(path, dpi=70)
     plt.close()
     return path
 

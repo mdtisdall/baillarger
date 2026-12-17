@@ -854,7 +854,7 @@ def mode_grid(args: argparse.Namespace, box: PL.PatchBox, phi: np.ndarray, n_gri
     tf_on_coarse = np.full(sb.shape, np.nan)
     tf_on_coarse[:nc, :nc, :nc] = tf
     fig = Path(args.fig_dir) / f"D2-grid-{box_name}.png"
-    TL.level_figure(sb, {"D2c voxel grid": tau_v, "D2c fine grid (at voxel centres)": tf_on_coarse}, phi_s, fig,
+    TL.level_figure(sb, {"D2c voxel grid": tau_v, "D2c fine grid (at voxel centres)": tf_on_coarse}, phi_s, fig, patch=patch,
                     title=f"D2c grid check ({box_name}, small box): level lines every 0.25 mm, surface cyan")
     run.count(Figure=str(fig))
     run.done()
