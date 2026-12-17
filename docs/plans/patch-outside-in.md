@@ -668,7 +668,8 @@ results through the planning session, and gives decisions through it.
   - a code check fails, or a result looks wrong and the cause is not a
     bug that it can show;
   - a step needs a new dependency, a change to the package beyond the
-    `unsigned` mask and the marcher's start times, a smaller domain, or a change to a format;
+    `unsigned` mask and the marcher's start times, a smaller domain,
+    or a change to a format;
   - a run would need more than 16 GB or 30 minutes;
   - anything would read the user's label edits, write to
     `~/data/baillarger`, or start, stop or change a viewer that is
