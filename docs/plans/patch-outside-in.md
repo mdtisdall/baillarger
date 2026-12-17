@@ -29,7 +29,8 @@ evidence about which terms of the τ model the laminar signal needs.
 ## The patch
 
 - Centre: voxel (606, 214, 596) of the right hemisphere (the user's
-  choice). Labels: the three-echo excised dseg with the user's label edits.
+  choice). Labels: the three-echo excised dseg as it is, with no label
+  edits.
 - The patch is the "near" ribbon: the cortex that is connected to the
   centre through the cortex label within 5 mm. The path does not cross the
   WM, so the cortex of the next gyrus is not in the patch.
@@ -43,7 +44,9 @@ evidence about which terms of the τ model the laminar signal needs.
 
 ## What the first look showed
 
-Scratch scripts, whole right hemisphere and this patch (2026-12-17):
+Scratch scripts, whole right hemisphere and this patch (2026-12-17).
+These numbers are with the user's label edits of that day applied; work
+item 1 gives the patch's numbers again without them:
 
 - Thickness from the outside, T = distance to the outside + distance to
   the WM labels, has a median of 2.6 mm over the cortex label. 7.9 cm³ of
@@ -155,14 +158,9 @@ These hold for every script of this plan.
 - **Inputs** are paths that a script takes as arguments:
   - the labels: the three-echo excised dseg
     (`scratch/excisions-3echo/derivatives/…_desc-excised_dseg.nii.gz`);
-  - the label edits: the user's review edits of that dseg
-    (`scratch/excised-noedits/review/…_hemi-R_desc-labeledits_edits.tsv`
-    and its `.json`). Work item 1 copies the two files one time with a
-    file copy (`cp`), and every script reads the copy.
-    `label_edits.read` locks the file's directory and can rewrite the
-    sidecar, so no script opens the user's file with it. The labels of a
-    run are `label_edits.apply(dseg, edits)`; `crop.crop` does not apply
-    them. The copy's SHA-256 and count are in the run record;
+    No label edits are applied, and no script reads an edits file. In
+    this dseg the centre voxel is cortex, and the box holds only the
+    labels 0, 41 and 42;
   - the echoes 1–3 (`~/data/baillarger/echoes/`);
   - the noise file
     `scratch/phase-1.2/derivatives/…_desc-orientnoise_noise.json`
@@ -563,20 +561,22 @@ One file has one owner, so that sub-agents can work at the same time.
 Branches. Each item is its own branch and PR, and no PR is merged by the
 coordinator. A later item needs the earlier item's files, so its branch
 is made by `start-task` (from `main`), then the earlier item's branch is
-merged into it, and its PR's base is the earlier item's branch. When the
-user merges the earlier PR, the later PR is retargeted to `main`.
+merged into it, and its PR's base is the earlier item's branch. The
+branches stack as deep as the work needs, and no step waits for a review
+or a merge: the coordinator goes on from its own branches. The user
+reviews and merges the PRs in order when they choose; when an earlier PR
+is merged, the next one is retargeted to `main`.
 
 1. **The patch** (first, alone; the others read its outputs).
    - `patch_lib.py`: the conventions above as code: reading the crop and
-     the run record, the labels with the edits applied, sampling, the
+     the run record, the labels, sampling, the
      three-point derivative, the plane and sphere fields of the code
      checks. Later items do not change it; an addition that a later item
      needs goes into that item's own lib file.
-   - `patch_crop.py`: the copies of the edits and noise files; the crop
+   - `patch_crop.py`: the copy of the noise file; the crop
      (`crop.write_crop`) of both boxes; the patch, as the cortex voxels
      that `fronts.march` (identity metric, the cortex label as the mask,
-     the centre voxel as the seed) reaches within 5 mm. If the centre
-     voxel is not cortex after the edits, the coordinator asks.
+     the centre voxel as the seed) reaches within 5 mm.
    - `patch_first_look.py`: `scratch/outside-in/patch.py` on the crop,
      with this patch in the place of its ball. The whole-hemisphere
      script (`proto.py`) is not ported; its numbers stay as quoted above.
@@ -653,9 +653,9 @@ results through the planning session, and gives decisions through it.
   - a step needs a new dependency, a change to the package beyond the
     `unsigned` mask, a smaller domain, or a change to a format;
   - a run would need more than 16 GB or 30 minutes;
-  - anything would write to `~/data/baillarger` or to the directory of
-    the user's edits file, or would start, stop or change a viewer that
-    is running.
+  - anything would read the user's label edits, write to
+    `~/data/baillarger`, or start, stop or change a viewer that is
+    running.
 - **Stops.** The end of a coordinator's turn sends its last message to
   the planning session. After item 1's PR: a message, and go on. After
   item 2's results: a message with the path of `results.md`; item 3 goes
@@ -679,3 +679,6 @@ results through the planning session, and gives decisions through it.
    only.
 5. An Opus coordinator session with sub-agents implements the plan; the
    planning session answers its questions and interprets its results.
+6. The labels are used with no label edits of the user's.
+7. The branches stack, so that the work does not wait for the user's
+   review of a PR.
