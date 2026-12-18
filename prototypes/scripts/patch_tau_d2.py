@@ -148,6 +148,7 @@ FINE_N = 224
 CHECK_N = 64
 CHECK_TOL = 0.02
 OBLIQUE = (1.0, 2.0, 0.5)
+#: a run whose memory estimate exceeds this is not started (--mem-limit-gb)
 MEM_LIMIT_GB = 16.0
 CHUNK = 500_000
 PCTS = [0, 1, 5, 25, 50, 75, 95, 99, 100]
@@ -818,9 +819,9 @@ def mode_grid(args: argparse.Namespace, box: PL.PatchBox, phi: np.ndarray, n_gri
     del n_f
     est_f = estimate(om_f, cc_f, nh_f)
     log(f"grid fine: estimate {est_f}")
-    if est_f["TotalGB"] > MEM_LIMIT_GB:
+    if est_f["TotalGB"] > args.mem_limit_gb:
         run.rec["Results"] = results
-        run.note(f"fine grid not run: estimate {est_f['TotalGB']} GB > {MEM_LIMIT_GB} GB")
+        run.note(f"fine grid not run: estimate {est_f['TotalGB']} GB > {args.mem_limit_gb} GB")
         run.rec["FineEstimate"] = est_f
         run.done()
         return
@@ -894,6 +895,8 @@ def main() -> None:
     ap.add_argument("--grid-check", action="store_true")
     ap.add_argument("--checks-only", action="store_true")
     ap.add_argument("--estimate-only", action="store_true")
+    ap.add_argument("--mem-limit-gb", type=float, default=MEM_LIMIT_GB,
+                    help="skip a grid whose memory estimate exceeds this (default %(default)s)")
     args = ap.parse_args()
     box_name = Path(args.box_dir).name
     box = PL.load_box(Path(args.box_dir))
@@ -919,8 +922,8 @@ def main() -> None:
     log(f"memory estimate: {json.dumps(est)}")
     if args.estimate_only:
         return
-    if est["TotalGB"] > MEM_LIMIT_GB:
-        raise SystemExit(f"estimate {est['TotalGB']} GB > {MEM_LIMIT_GB} GB: not run")
+    if est["TotalGB"] > args.mem_limit_gb:
+        raise SystemExit(f"estimate {est['TotalGB']} GB > {args.mem_limit_gb} GB: not run")
     if args.start:
         mode_from_d1(args, box, surf, om, nh, cc, est, axes)
     else:
