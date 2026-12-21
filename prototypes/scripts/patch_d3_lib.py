@@ -149,7 +149,8 @@ def splat(xyz: np.ndarray, delta: np.ndarray, shape: tuple[int, ...]) -> tuple[n
 def resample_features(F: np.ndarray, valid: np.ndarray, q: np.ndarray, step: float = STEP
                       ) -> tuple[np.ndarray, np.ndarray]:
     """Features (nf, N, n) and valid (N, n) at the coordinates q (N, m), linear;
-    valid where both bracketing samples are valid."""
+    valid where both bracketing samples are valid (where q falls on a sample,
+    that sample alone)."""
     n = valid.shape[1]
     x = q / step
     i0 = np.floor(x).astype(np.int64)
@@ -158,7 +159,8 @@ def resample_features(F: np.ndarray, valid: np.ndarray, q: np.ndarray, step: flo
     a = np.clip(i0, 0, n - 1)
     b = np.clip(i0 + 1, 0, n - 1)
     rows = np.arange(valid.shape[0])[:, None]
-    ok = inb & valid[rows, a] & valid[rows, b]
+    exact = w < 1e-9
+    ok = inb & valid[rows, a] & (valid[rows, b] | exact)
     Fo = (1 - w)[None] * F[:, rows, a] + w[None] * F[:, rows, b]
     Fo = np.where(ok[None], Fo, 0.0)
     return Fo, ok
