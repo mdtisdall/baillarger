@@ -2,7 +2,8 @@
 along the column at a fixed μ, summarised. No fit.
 
     patch_d3_eps_report.py START_DIR D0_COLUMNS EDGES_NPZ RUNS_ROOT OUT_DIR FIG_DIR
-        --runs NAME:EPS,... [--edge-limited NAME] [--columns-suffix=-u0] [--map-eps 0.05,0.2,0.8]
+        --runs NAME:EPS[:MU],... [--edge-limited NAME] [--columns-suffix=-u0] [--map-eps 0.05,0.2,0.8]
+        [--map-runs NAME,...] [--sections NAME,...]
 
 For each run NAME (and NAME-lo20, its in-fit leave-out), as F's table: the
 data rms (last outer iteration), reversal columns, 1 + dr/dλ p1/p50/p99,
@@ -14,7 +15,10 @@ band against edge slope and ρ, and the left-out columns' explained variance.
 Displacements, per column: d_edge = λ_edge − u_edge and d_band = λ_band −
 u_band (the level a structure gets minus its start coordinate); the slope
 (least squares, d_band on d_edge) and Spearman ρ over the columns with both,
-a scatter figure for each ε and maps on the flat grid for --map-eps.
+a scatter figure for each run and maps on the flat grid for --map-eps (μ =
+10) and --map-runs. MU defaults to 10. --sections: echo 3 after the warp
+along item 2's first section line, one row per run, no warp on top
+(d3-eps-sections.png).
 --edge-limited NAME: a run with --feature-edge-limit; its band level SD and
 echo 3 in 0.8–1.6 (and the rest of the row).
 """
@@ -45,9 +49,13 @@ def main() -> None:
     ap.add_argument("--edge-limited", default=None)
     ap.add_argument("--columns-suffix", default="")
     ap.add_argument("--map-eps", default="0.05,0.2,0.8")
+    ap.add_argument("--map-runs", default="")
+    ap.add_argument("--sections", default="")
     a = ap.parse_args()
     a.out_dir.mkdir(parents=True, exist_ok=True)
     runs = [(x.split(":")[0], float(x.split(":")[1])) for x in a.runs.split(",")]
+    mus = {x.split(":")[0]: (float(x.split(":")[2]) if x.count(":") >= 2 else 10.0) for x in a.runs.split(",")}
+    lab = {n: f"ε = {e:g}, μ = {mus[n]:g}" for n, e in runs}
     cols = DL.load_columns(a.start_dir, suffix=a.columns_suffix)
     N = len(cols.vertex)
     import patch_tau_measures as TM
@@ -103,6 +111,7 @@ def main() -> None:
     for name, eps in runs:
         rec, de, db = row(name)
         rec["Eps"] = eps
+        rec["Mu"] = mus[name]
         res["Runs"][name] = rec
         disp[name] = (de, db)
     if a.edge_limited:
@@ -122,25 +131,49 @@ def main() -> None:
         ax[0, k].axhline(0, color="k", lw=0.5)
         ax[0, k].axvline(0, color="k", lw=0.5)
         d = res["Runs"][name]["Displacement"]
-        ax[0, k].set_title(f"ε = {eps:g}: slope {d['Slope']:.3f}, ρ {d['SpearmanRho']:.3f}", fontsize=8)
+        ax[0, k].set_title(f"{lab[name]}: slope {d['Slope']:.3f}, ρ {d['SpearmanRho']:.3f}", fontsize=8)
         ax[0, k].set_xlabel("λ_edge − u_edge")
         ax[0, k].set_ylabel("λ_band − u_band")
     fig.savefig(a.fig_dir / "d3-eps-displacement-scatter.png", dpi=80)
     plt.close(fig)
     meps = [float(x) for x in a.map_eps.split(",")]
-    sel = [(n, e) for n, e in runs if any(abs(e - m) < 1e-9 for m in meps)]
+    sel = [(n, e) for n, e in runs if mus[n] == 10.0 and any(abs(e - m) < 1e-9 for m in meps)]
+    sel += [(n, e) for n, e in runs if n in a.map_runs.split(",")]
     gu, gv, gc = cols.raw["grid_u"], cols.raw["grid_v"], cols.raw["grid_col"]
     ext = (gu[0] - 0.08, gu[-1] + 0.08, gv[0] - 0.08, gv[-1] + 0.08)
     vm = max(float(np.nanpercentile(np.abs(np.r_[disp[n][0], disp[n][1]]), 99)) for n, _ in sel)
     fig, ax = plt.subplots(len(sel), 2, figsize=(10, 4.2 * len(sel)), constrained_layout=True, squeeze=False)
     for k, (name, eps) in enumerate(sel):
-        for j, (arr, lab) in enumerate(((disp[name][0], "λ_edge − u_edge"), (disp[name][1], "λ_band − u_band"))):
+        for j, (arr, lab_) in enumerate(((disp[name][0], "λ_edge − u_edge"), (disp[name][1], "λ_band − u_band"))):
             img = np.where(gc >= 0, arr[np.maximum(gc, 0)], np.nan)
             im = ax[k, j].imshow(img.T, origin="lower", cmap="RdBu_r", vmin=-vm, vmax=vm, extent=ext)
-            ax[k, j].set_title(f"ε = {eps:g}: {lab}", fontsize=8)
+            ax[k, j].set_title(f"{lab[name]}: {lab_}", fontsize=8)
             fig.colorbar(im, ax=ax[k, j], shrink=0.8)
     fig.savefig(a.fig_dir / "d3-eps-displacement-maps.png", dpi=70)
     plt.close(fig)
+    if a.sections:
+        from baillarger import flatten as FL
+        from patch_d3 import section_rows
+
+        le3 = np.log(e3)
+        lo, hi = np.nanpercentile(le3, [1, 99])
+        name0, cc = section_rows(cols.raw)[0]
+        c = cc[cc >= 0]
+        sec = a.sections.split(",")
+        fig, ax = plt.subplots(len(sec) + 1, 1, figsize=(8, 2.6 * (len(sec) + 1)), constrained_layout=True,
+                               squeeze=False)
+        ax[0, 0].imshow(le3[c].T, aspect="auto", cmap="gray", vmin=lo, vmax=hi,
+                        extent=(-0.5, len(c) - 0.5, cols.u[-1] + DL.STEP / 2, cols.u[0] - DL.STEP / 2))
+        ax[0, 0].set_title(f"no warp, {name0}: log echo 3 against u", fontsize=8)
+        for k, name in enumerate(sec):
+            with np.load(a.root / name / "horizons.npz") as h:
+                z, tau = h["z"], h["tau"]
+            aft = FL.resample(le3[None], ns, z, DL.STEP)[0]
+            ax[k + 1, 0].imshow(aft[c].T, aspect="auto", cmap="gray", vmin=lo, vmax=hi,
+                                extent=(-0.5, len(c) - 0.5, tau[-1] + DL.DTAU / 2, tau[0] - DL.DTAU / 2))
+            ax[k + 1, 0].set_title(f"{lab[name]}: log echo 3 at the levels", fontsize=8)
+        fig.savefig(a.fig_dir / "d3-eps-sections.png", dpi=70)
+        plt.close(fig)
     print("done")
 
 
