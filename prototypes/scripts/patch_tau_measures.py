@@ -868,6 +868,10 @@ def main(item1: Path, item2: Path, item3s: Path, surf_name: str, noise_path: Pat
                 rec["DarkestBand"] = band
                 if str(z["kind"]) == "tau":
                     rec["EVDepth"] = ev_depth(z)
+                    rec["DepthOverPathLength"] = depth_ratio(z)
+                    dw = np.asarray(z["depth_wm"], np.float64)
+                    rec["DepthAtWM_p5_p50_p95"] = pct(dw, [5, 50, 95])
+                    rec["ColumnsWithDepthWM"] = int(np.isfinite(dw).sum())
                 if "entry_echoes" in z:
                     er, ea = contrast_edge(z, sigma)
                     rec["ContrastEdge"] = er
@@ -891,10 +895,6 @@ def main(item1: Path, item2: Path, item3s: Path, surf_name: str, noise_path: Pat
                                 Slope=r(float(np.polyfit(ea["edge_depth"][both], band_depth[both], 1)[0])),
                                 SpearmanRho=r(rho), SpearmanP=r(pv, 6))
                         rec["CoordinateSpreads"] = sp_
-                    rec["DepthOverPathLength"] = depth_ratio(z)
-                    dw = np.asarray(z["depth_wm"], np.float64)
-                    rec["DepthAtWM_p5_p50_p95"] = pct(dw, [5, 50, 95])
-                    rec["ColumnsWithDepthWM"] = int(np.isfinite(dw).sum())
                 rec["Figures"] = figures(key[c], z, figd, lim, bn)
                 cd._z = None
             B["Candidates"][c] = rec
