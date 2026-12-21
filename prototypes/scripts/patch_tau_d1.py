@@ -289,7 +289,7 @@ def main() -> None:
         surf.phi,
         fig_dir / f"D1-{box_name}.png",
         step=0.25,
-        title=f"D1 on {surf_dir.name}, {box_name}: level lines every 0.25 mm, surface cyan",
+        title=f"D1 on {surf_dir.name}, {box_name}: τ level lines every 0.25 (a.u.), surface cyan",
     )
     print(f"figure {fig}; total {time.time() - t_all:.1f} s", flush=True)
 
