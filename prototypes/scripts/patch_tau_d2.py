@@ -664,7 +664,7 @@ def mode_stages(args: argparse.Namespace, box: PL.PatchBox, surf: TL.Surf, om: T
         TL.write_field(d, TL.TAU, om.to_grid(res[s]["x"]), box)
         fig = Path(args.fig_dir) / f"D2{s}-{box_name}.png"
         TL.level_figure(box, figs[s], surf.phi, fig,
-                        title=f"D2{s} ({box_name}): solves 1–3, depth level lines every 0.25 mm, surface cyan")
+                        title=f"D2{s} ({box_name}): solves 1–3, τ level lines every 0.25 (a.u.), surface cyan")
         run.count(Figure=str(fig))
         run.done()
 
@@ -708,7 +708,7 @@ def mode_from_d1(args: argparse.Namespace, box: PL.PatchBox, surf: TL.Surf, om: 
     for s in STAGES:
         fig = Path(args.fig_dir) / f"D2c-fromD1-{box_name}-{s}.png"
         TL.level_figure(box, figs[s], surf.phi, fig,
-                        title=f"D2 from D1 ({box_name}), stage {s}: solves 1–3, level lines every 0.25 mm")
+                        title=f"D2 from D1 ({box_name}), stage {s}: solves 1–3, τ level lines every 0.25 (a.u.)")
         run.rec.setdefault("Figures", []).append(str(fig))
     run.done()
 
@@ -856,7 +856,7 @@ def mode_grid(args: argparse.Namespace, box: PL.PatchBox, phi: np.ndarray, n_gri
     tf_on_coarse[:nc, :nc, :nc] = tf
     fig = Path(args.fig_dir) / f"D2-grid-{box_name}.png"
     TL.level_figure(sb, {"D2c voxel grid": tau_v, "D2c fine grid (at voxel centres)": tf_on_coarse}, phi_s, fig, patch=patch,
-                    title=f"D2c grid check ({box_name}, small box): level lines every 0.25 mm, surface cyan")
+                    title=f"D2c grid check ({box_name}, small box): τ level lines every 0.25 (a.u.), surface cyan")
     run.count(Figure=str(fig))
     run.done()
 

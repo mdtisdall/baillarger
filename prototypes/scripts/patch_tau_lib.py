@@ -283,6 +283,18 @@ def data_normal(box: PL.PatchBox, noise_path: Path, cache: Path | None = None) -
 
 # ------------------------------------------------------------------ the level-line figure
 
+def tau_unit(name: str) -> str:
+    """The unit of a τ candidate's values in figure labels: "mm" for D0 (τ is
+    minus the distance to the surface), "a.u." (arbitrary units) for every other
+    τ, whose scale is only pulled toward mm or set by a speed."""
+    return "mm" if name == "D0" else "a.u."
+
+
+def tau_axis_label(name: str) -> str:
+    """An axis of −τ (depth rising inward) for candidate name."""
+    return "depth −τ (mm)" if tau_unit(name) == "mm" else "−τ (a.u.)"
+
+
 def level_figure(box: PL.PatchBox, taus: dict[str, np.ndarray], phi: np.ndarray, path: Path,
                  step: float = 0.25, top: float = 5.0, echo: int = 1, title: str = "",
                  levels: np.ndarray | None = None, patch: np.ndarray | None = None) -> Path:
@@ -290,8 +302,8 @@ def level_figure(box: PL.PatchBox, taus: dict[str, np.ndarray], phi: np.ndarray,
     patch_surface_lib.VIEW_PLANES) over one echo (0-based; default echo 2),
     zoomed to the patch plus VIEW_MARGIN_MM, with the surface φ = 0 in cyan
     and the patch outline (yellow dashed; patch: the mask on box's grid,
-    default the crop set's patch.nii.gz). Depth fields (τ ≤ 0): lines at depth
-    step, 2 step, ... top mm; fractions: pass levels."""
+    default the crop set's patch.nii.gz). Depth fields (τ ≤ 0): lines at −τ =
+    step, 2 step, ... top (in the field's own units); fractions: pass levels."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -313,7 +325,7 @@ def level_figure(box: PL.PatchBox, taus: dict[str, np.ndarray], phi: np.ndarray,
             if (pf > 0).any() and (pf <= 0).any():
                 p.contour(v.X, v.Y, pf.T, [0.0], colors="cyan", linewidths=0.9)
             p.set_title(f"{name}: echo {echo + 1}, {v.label}", fontsize=9)
-    fig.suptitle(title or f"level lines every {step} mm, surface cyan, patch yellow", fontsize=11)
+    fig.suptitle(title or f"τ level lines every {step} (a.u.), surface cyan, patch yellow", fontsize=11)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

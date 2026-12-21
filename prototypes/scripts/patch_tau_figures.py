@@ -61,7 +61,8 @@ def main() -> None:
         if fields:
             figs[f"D2{x}"] = ({f"D2{x} {k}": v for k, v in fields.items()}, None)
     for name, (fields, lv) in figs.items():
-        what = "levels 0.1 … 0.9" if lv is not None else "depth level lines every 0.25 mm"
+        what = ("levels 0.1 … 0.9" if lv is not None
+                else f"τ level lines every 0.25 ({TL.tau_unit(name)})")
         p = TL.level_figure(box, fields, phi, a.fig_dir / f"{name}-{bname}.png", levels=lv,
                             title=f"{name} ({bname}, surface {a.surface_dir.name}): {what}, surface cyan, patch yellow")
         print(p, flush=True)
