@@ -438,3 +438,15 @@ class PriorPreconditioner:
 
         n = self.N * self.K
         return LinearOperator((n, n), matvec=self.solve, dtype=float)
+
+
+def edge_depth_of(cols: Columns, d0_columns: Path, edges: Path) -> np.ndarray:
+    """Item 3's contrast-edge coordinate (edges npz's edge_depth, on the
+    columns of d0_columns) for each of cols' columns, mapped by vertex; NaN
+    where there is none."""
+    v3 = np.asarray(np.load(d0_columns)["vertex"], np.int64)
+    with np.load(edges) as ze:
+        e3 = np.asarray(ze["edge_depth"], np.float64)
+    idx = {int(v): i for i, v in enumerate(v3)}
+    m = np.array([idx.get(int(v), -1) for v in cols.vertex])
+    return np.where(m >= 0, e3[np.maximum(m, 0)], np.nan)

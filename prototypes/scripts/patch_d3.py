@@ -33,6 +33,11 @@ figure d3-<name>-<box>.png.
   with the smoothness block √μ (r_v − mean of r over v's mesh neighbours) at
   every level, for the columns with at least 3 neighbours among the columns).
   Without it, flattening.fit. --mu 0 runs the copy with no added block.
+- --eps E (with --mu): the stiffness ε of the rows along the column.
+- --feature-edge-limit D0_COLUMNS:EDGES_NPZ:MARGIN: a diagnostic only; the
+  samples with u above the column's contrast edge (item 3's edge_depth,
+  mapped by vertex) − MARGIN are made not valid before the shifts, so their
+  rows get weight 0. Columns without an edge keep all their samples.
 - --precond line|prior (with --mu): CG's preconditioner, fit_warp's line
   preconditioner or patch_d3_lib.PriorPreconditioner (with the data rows'
   mean diagonal per level), the system unchanged.
@@ -253,6 +258,10 @@ def main() -> None:
     ap.add_argument("--energy-ref", choices=("median", "noise"), default="median")
     ap.add_argument("--noise", type=Path, default=None, help="the orient noise file (thermal σ per echo)")
     ap.add_argument("--leave-out-in-fit", type=float, default=0.0)
+    ap.add_argument("--eps", type=float, default=None, help="with --mu: the stiffness along the column (default 0.2)")
+    ap.add_argument("--feature-edge-limit", default=None,
+                    help="D0_COLUMNS:EDGES_NPZ:MARGIN — diagnostic only: samples with u > the column's contrast "
+                         "edge − MARGIN are not valid for the shifts")
     ap.add_argument("--precond", choices=("line", "prior"), default="line",
                     help="with --mu: CG's preconditioner (patch_d3_lib.fit_smooth)")
     args = ap.parse_args()
@@ -272,7 +281,8 @@ def main() -> None:
                     LeaveOutSeed=(LEAVE_OUT_SEED if args.leave_out else None), Check=args.check,
                     Ref=(str(args.ref) if args.ref else None), ColumnsSuffix=args.columns_suffix, Rho=args.rho,
                     Mu=args.mu, EnergyRefKind=args.energy_ref, Noise=(str(args.noise) if args.noise else None),
-                    LeaveOutInFit=args.leave_out_in_fit, FitPrecond=(args.precond if args.mu is not None else "line"),
+                    LeaveOutInFit=args.leave_out_in_fit, EpsAlongColumn=(args.eps if args.eps is not None else FG.EPS),
+                    FeatureEdgeLimit=args.feature_edge_limit, FitPrecond=(args.precond if args.mu is not None else "line"),
                     MinNeighbours=(DL.MIN_NEIGHBOURS if args.mu is not None else None),
                     NoiseSeed=(DL.NOISE_SEED if args.noise else None),
                     Features="log echo / its SD over the valid samples; no trend; nothing set by a label",
@@ -308,6 +318,18 @@ def main() -> None:
         q = np.stack([np.interp(cols.u, tr, zr[v], right=np.nan) for v in range(N)])
         F, M = DL.resample_features(F, M, np.nan_to_num(q, nan=-1.0))
         run.count(FixedPointValidShare=round(float(M.mean()), 4))
+    if args.feature_edge_limit:
+        d0c, edg, marg = args.feature_edge_limit.split(":")
+        edge = DL.edge_depth_of(cols, Path(d0c), Path(edg))
+        cut = np.isfinite(edge)
+        lim = np.where(cut, edge - float(marg), np.inf)
+        before = int(M.sum())
+        M = M & (cols.u[None] <= lim[:, None])
+        F = np.where(M[None], F, 0.0)
+        run.count(FeatureEdgeLimitColumns=int(cut.sum()), FeatureEdgeLimitColumnsWithoutEdge=int((~cut).sum()),
+                  ValidSamplesBefore=before, ValidSamplesAfter=int(M.sum()))
+        run.note("feature edge limit: a diagnostic selector, not a term of D3; columns without an edge keep all "
+                 "their samples")
     if args.rho > 0:
         # after the resampling of a check: the second pass's disc mean is on its own resampled features
         F, ratio = DL.disc_mean(F, M, cols.uv, args.rho)
@@ -365,7 +387,8 @@ def main() -> None:
         r, tau, finfo = wp.r, wp.tau, wp.info
     else:
         L, nrows = DL.laplacian_rows(pairs_all, N)
-        tau, r, finfo = DL.fit_smooth(ps.pairs, ps.shift, ps.weight, N, args.mu, L, log=log, precond=args.precond)
+        tau, r, finfo = DL.fit_smooth(ps.pairs, ps.shift, ps.weight, N, args.mu, L, log=log, precond=args.precond,
+                                      eps=(args.eps if args.eps is not None else FG.EPS))
         run.count(SmoothnessRows=nrows)
     run.count(FitSeconds=round(time.time() - t0, 2), FitInfo=finfo, Levels=len(tau))
     if args.leave_out > 0:
