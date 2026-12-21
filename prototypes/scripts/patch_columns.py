@@ -2,7 +2,19 @@
 the unfolded volume of a τ candidate ("Step 2: τ", "Columns and the unfolded
 volume").
 
-    patch_columns.py BOX_DIR SURFACE_DIR CAND_DIR [CAND_DIR ...]
+    patch_columns.py BOX_DIR SURFACE_DIR CAND_DIR [CAND_DIR ...] [--end-depth D]
+
+--end-depth D (D3's trace end, work item 4; τ candidates only): the stop rules
+are replaced by a rule that reads no label. A column goes until its depth
+(−τ) reaches D (that step kept: "end"), or to the first decrease of its depth
+(tolerance 0, anywhere along the path: "decrease"), or to the edge of the
+field's domain ("domain"); PATH_MAX_MM still caps it ("cap"). There is no
+"tissue" or "reach" stop. The WM event is still recorded (the first step whose
+nearest voxel is WM) for the entry profile, but it stops nothing. The output
+goes to CAND_DIR/columns-end<D>/ (not columns/, which keeps item 3's
+default), with the unfolded volume's path position at each step of depth
+(unfold_xyz: box voxel coordinates, first crossing as the echoes; NaN where
+the echoes are) for D3's write-back. Without the option, item 3's rules below.
 
 BOX_DIR: a crop set of item 1 (patch_lib.load_box). SURFACE_DIR: a surface
 candidate of item 2 (field.nii.gz, surface_step-NNN.surf.gii). CAND_DIR: a τ
@@ -108,7 +120,7 @@ PATH_MAX_MM = 8.0
 REACH_MM = 1.2
 #: the entry profile starts this far before the WM event (path)
 ENTRY_BEFORE_MM = 1.0
-STOP_REASONS = ("start", "domain", "decrease", "tissue", "reach", "cap")
+STOP_REASONS = ("start", "domain", "decrease", "tissue", "reach", "cap", "end")
 #: the unfolded volume's steps: depth (mm) for τ, fraction for R1/R2 and the thickness fraction
 DEPTH_STEP = 0.04
 DEPTH_TOP = 6.0
@@ -164,9 +176,10 @@ def trilinear(vols: list[np.ndarray], p: np.ndarray) -> np.ndarray:
 # ------------------------------------------------------------------ the tracer
 
 def trace(x0_vox: np.ndarray, fc: np.ndarray, grad: np.ndarray, A: np.ndarray, sign: float,
-          wm: np.ndarray, phi: np.ndarray) -> dict[str, np.ndarray]:
+          wm: np.ndarray, phi: np.ndarray, end_depth: float | None = None) -> dict[str, np.ndarray]:
     """Midpoint steps along sign * ∇f (unit in mm). A: 3x3 voxel -> mm. The
-    stop rules: see the module docstring. sign * coord is the depth."""
+    stop rules: see the module docstring (end_depth: the label-free end of
+    --end-depth). sign * coord is the depth."""
     Ai = np.linalg.inv(A)
     AiT = Ai.T  # ∇_mm = Ai^T ∇_ijk
     ns = int(round(PATH_MAX_MM / STEP_MM)) + 1
@@ -207,10 +220,12 @@ def trace(x0_vox: np.ndarray, fc: np.ndarray, grad: np.ndarray, A: np.ndarray, s
         reason[idx[~ok]] = code["domain"]
         alive[idx[~ok]] = False
         idx, q, cq = idx[ok], q[ok], cq[ok]
-        past = entry[idx] >= 0
+        past = entry[idx] >= 0 if end_depth is None else np.ones(len(idx), bool)
         with np.errstate(invalid="ignore"):
             dec = past & (sign * cq < sign * coord[idx, i - 1])
             out = past & ~dec & (trilinear([phi], q)[0] < 0)
+        if end_depth is not None:
+            out[:] = False
         reason[idx[dec]] = code["decrease"]
         reason[idx[out]] = code["tissue"]
         alive[idx[dec | out]] = False
@@ -221,8 +236,12 @@ def trace(x0_vox: np.ndarray, fc: np.ndarray, grad: np.ndarray, A: np.ndarray, s
         stop[idx] = i
         new = (entry[idx] < 0) & PL.nearest(wm, q).astype(bool)
         entry[idx[new]] = i
-        done = (entry[idx] >= 0) & (i - entry[idx] >= reach_steps)
-        reason[idx[done]] = code["reach"]
+        if end_depth is None:
+            done = (entry[idx] >= 0) & (i - entry[idx] >= reach_steps)
+            reason[idx[done]] = code["reach"]
+        else:
+            done = sign * cq >= end_depth
+            reason[idx[done]] = code["end"]
         alive[idx[done]] = False
     return dict(path=path, coord=coord, stop=stop, alive_at_end=alive, stop_reason=reason, entry=entry)
 
@@ -376,7 +395,7 @@ def pct(x: np.ndarray, q: list[float]) -> list[float] | None:
 
 def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, Any], dist: dict[str, Any],
                   level: np.ndarray, det: np.ndarray, boxname: str, args: list[str],
-                  normals: np.ndarray) -> dict[str, Any]:
+                  normals: np.ndarray, end_depth: float | None = None) -> dict[str, Any]:
     t0 = time.time()
     kind, f = load_coordinate(cand)
     fc = continued(kind, f, surf)
@@ -386,7 +405,9 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
     xyz0 = surf.V_mm[orig]
     x0, shift = start_points(surf.V_vox[orig], normals[orig], fc, grad, box.affine[:3, :3])
     moved = np.isfinite(shift) & (shift > 0)
-    tr = trace(x0, fc, grad, box.affine[:3, :3], sign, box.wm, surf.phi.astype(np.float64))
+    if end_depth is not None and kind != "tau":
+        raise SystemExit("--end-depth is for τ candidates only")
+    tr = trace(x0, fc, grad, box.affine[:3, :3], sign, box.wm, surf.phi.astype(np.float64), end_depth)
     path, coord, stop = tr["path"], tr["coord"], tr["stop"]
     nc, ns = coord.shape
     s = np.round(np.arange(ns) * STEP_MM, 6)
@@ -448,6 +469,10 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
     if kind == "tau":
         u = np.round(np.arange(0, DEPTH_TOP + DEPTH_STEP / 2, DEPTH_STEP), 6)
         uf = first_crossing(deep, vals, u)
+        if end_depth is not None:
+            ux = first_crossing(deep, np.where(np.isfinite(vals[..., :1]), path, np.nan), u)
+            ux[~np.isfinite(uf[..., :3]).all(-1)] = np.nan
+            out.update(unfold_xyz=ux.astype(np.float32), end_depth=np.float64(end_depth))
         depth_wm = np.where(has, deep[np.arange(nc), np.maximum(wm_step, 0)], np.nan)
         with np.errstate(invalid="ignore", divide="ignore"):
             fr = deep / depth_wm[:, None]
@@ -461,14 +486,15 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
     gu, gv, gc = flat_grid(flat["uv"])
     out.update(grid_u=gu, grid_v=gv, grid_col=gc)
 
-    od = cand / "columns"
+    od = cand / ("columns" if end_depth is None else f"columns-end{end_depth:g}")
     od.mkdir(parents=True, exist_ok=True)
     tmp = od / f"columns.tmp-{os.getpid()}.npz"
     np.savez_compressed(tmp, **out)
     os.replace(tmp, od / "columns.npz")
 
     figdir = cand.parent.parent / "figures"
-    figp = figure(out, figdir / f"unfold-{cand.name}-{boxname}.png",
+    sfx = "" if end_depth is None else f"-end{end_depth:g}"
+    figp = figure(out, figdir / f"unfold-{cand.name}{sfx}-{boxname}.png",
                   f"{cand.parent.parent.name} / {boxname} / {cand.name}: unfolded sections through the centre",
                   cand.name)
 
@@ -479,9 +505,11 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
     rec: dict[str, Any] = dict(
         Script=Path(sys.argv[0]).name, Arguments=args, Candidate=cand.name, Box=boxname, Kind=kind,
         Direction=("−∇τ (depth = −τ rises)" if kind == "tau" else "+∇f (the fraction rises inward)"),
-        Settings=dict(step_mm=STEP_MM, path_max_mm=PATH_MAX_MM, reach_mm=REACH_MM,
-                      stops="domain; past the WM event: decrease (tolerance 0), tissue (trilinear φ < 0); "
-                            "reach; cap", integrator="midpoint (RK2)", continuation_vox=CONT_VOX,
+        Settings=dict(step_mm=STEP_MM, path_max_mm=PATH_MAX_MM, reach_mm=REACH_MM, end_depth=end_depth,
+                      stops=("domain; past the WM event: decrease (tolerance 0), tissue (trilinear φ < 0); "
+                             "reach; cap" if end_depth is None else
+                             f"label-free: end (depth ≥ {end_depth}), decrease anywhere (tolerance 0), "
+                             "domain; cap"), integrator="midpoint (RK2)", continuation_vox=CONT_VOX,
                       continuation=("+distance to the surface (continue_outside)" if kind == "tau"
                                     else "nearest value (continue_nearest)"),
                       gradient="central differences per voxel index of the continued field (one-sided where one "
@@ -493,7 +521,7 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
                       start=f"vertex; if the field or its gradient is NaN there, along the inward vertex normal "
                             f"in steps of {STEP_MM} mm up to the voxel diagonal "
                             f"({np.sqrt(3) * np.linalg.norm(box.affine[:3, :3], axis=0).max():.4f} mm)", wm="nearest voxel's label in patch_lib.WM_LABELS",
-                      unfold=("depth 0..4.5 step 0.04 mm; thickness fraction 0..1 step 1/60" if kind == "tau"
+                      unfold=(f"depth 0..{DEPTH_TOP:g} step {DEPTH_STEP} mm; thickness fraction 0..1 step 1/60" if kind == "tau"
                               else "fraction 0..1 step 1/60"),
                       unfold_rule="first crossing along the path, linear between the bracketing steps; "
                                   "NaN below the start's coordinate or beyond the column's largest",
@@ -545,6 +573,11 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
 
 
 def main(argv: list[str]) -> None:
+    end_depth = None
+    if "--end-depth" in argv:
+        k = argv.index("--end-depth")
+        end_depth = float(argv[k + 1])
+        argv = argv[:k] + argv[k + 2:]
     if len(argv) < 3:
         raise SystemExit(__doc__)
     box_dir, surf_dir = Path(argv[0]), Path(argv[1])
@@ -565,7 +598,7 @@ def main(argv: list[str]) -> None:
         item3 = c.parent.parent.parent
         level = level_cache(box, item3 / boxname / "level.npz")
         det = O.log_echo(box.echoes.astype(np.float64)) - level
-        run_candidate(c, box, surf, flat, dist, level, det, boxname, argv, s.normals)
+        run_candidate(c, box, surf, flat, dist, level, det, boxname, argv, s.normals, end_depth)
         del det
     print(f"total {time.time() - t0:.1f} s", flush=True)
 

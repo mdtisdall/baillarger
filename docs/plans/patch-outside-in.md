@@ -386,7 +386,11 @@ One pass of anisotropic fast marching from the surface (`fronts.march`).
 
 - The data normal n̂ and its coherence c come from `orient.orient_arrays`
   on the box, with the cortex mask dilated by 0.48 mm (as the column top
-  stage), then `streamlines.eigen`.
+  stage), then `streamlines.eigen`. Two wider masks give the same
+  candidates again, under a suffix: the cortex dilated by 1.2 mm ("-w12")
+  and the tissue of Ω with no label in it ("-wO"), so that n̂ reaches past
+  the grey-to-white edge (`patch_tau_lib.data_normal`, its dilation or
+  mask; D1 and D2 take them as options). D2 uses the same n̂ and c.
 - The metric is `riemann_from_direction(n̂, 1 + (r − 1) c)`, and the
   identity where `orient` gives no value. Two runs: r = 1 and r = 3 (the
   value of the earlier one pass).
@@ -483,9 +487,9 @@ surface. The WM label enters no term of it.
 
 **Inputs**
 
-- The start field: D0, and one D2 field that the planning session names
-  after item 3's runs with the wider data normal. D0 has no image term,
-  so D3 from D0 shows what the alignment does alone.
+- The start field: D0, and D2a-wO, which is D2a with the data normal on
+  the tissue of Ω (no label in its mask). D0 has no image term, so D3 from
+  D0 shows what the alignment does alone.
 - The columns of the start field (`patch_columns.py`), with the trace
   end set for D3 by a rule that does not read the labels: each column
   goes to a coordinate of 4.4 (in mm for D0), or to the first decrease
@@ -556,7 +560,7 @@ surface. The WM label enters no term of it.
   columns start less than a voxel apart, so the patch is covered unless
   they spread with depth; the count shows it.
 - The file is `tau.nii.gz` with its `run.json`, as every candidate's,
-  under the names D3-D0, D3-D0-dyn, D3-<the D2 field>. The columns and
+  under the names D3-D0, D3-D0-dyn, D3-D2a-wO, D3-D2a-wO-dyn. The columns and
   all measures of item 3 are then run on it as on any candidate, so its
   rows stand beside the others. Those columns are traced in τ_D3, so
   they also show whether the field holds together away from the start
@@ -630,21 +634,6 @@ nothing. These do not have that fault:
   like a layer; one pass keeps the start field's columns. It is judged
   only where the columns are judged good (columns before flattening).
 
-### D3: alignment of the profiles in the unfolded volume
-
-The echoes are sampled along the columns of the best field so far into
-(position on the surface, depth). `flatten.fit_warp` then shifts and
-stretches each column's depth so that neighbouring profiles agree; the
-result is written back as τ. This item starts only after the results of
-D0 to D2 are read, and its details are written then.
-
-- For: it applies the principle directly (contrast defines τ); the code
-  exists; here every column starts at τ = 0 on a given surface, so the
-  alignment of the tops, which was the hard part before, is given.
-- Against: the warp has several minima and does not keep the order by
-  itself; it is judged only after the columns are judged
-  (columns before flattening).
-
 ### Not proposed, with the reason
 
 - Tube front growth: 10–13 hours for 1 cm³.
@@ -685,7 +674,7 @@ D0 to D2 are read, and its details are written then.
   `viewer/flatmap.py` builds them.
 - The unfolded volume: for each column, the three echoes at equal steps
   of its coordinate, found by interpolation along the path: steps of
-  0.04 mm from 0 to 4.5 mm for D0, D1 and D2; steps of 1/60 from 0 to 1
+  0.04 mm from 0 to 6 mm for D0, D1 and D2; steps of 1/60 from 0 to 1
   for R1 and R2. For views it is put on a 0.16 mm grid of the flat
   position.
 - The thickness fraction of a column of D0, D1 or D2 is its depth over
@@ -801,8 +790,8 @@ is merged, the next one is retargeted to `main`.
      `run.json`.
    - Done: all candidates on S0 and the chosen surface, both boxes, the
      measures and views, and the results file.
-4. **D3**, after the results of item 3 are read, on a branch of its own
-   with item 3's last branch merged into it; PR base that branch.
+4. **D3**, after the results of item 3 are read, on one branch from
+   `main` (items 1 to 3 are merged); PR base `main`.
    - `patch_columns.py`: the trace end as an argument (item 3's rule
      stays the default), for D3's label-free end.
    - `patch_d3_lib.py`: the columns' samples as the arrays that
@@ -819,7 +808,7 @@ is merged, the next one is retargeted to `main`.
    - Runs, on S2c, box: the two checks on D0's columns first. Then
      D3-D0 and D3-D0-dyn; the fits on echo 1 alone and echo 2 alone; the
      run with a fifth of the columns left out; then the same set from
-     the named D2 field.
+     D2a-wO (D2a with the data normal on the tissue of Ω).
    - Done: those fields with item 3's measures beside D0 and the start
      fields, D3's own tables and figures, and the results file.
 5. What goes into the package, with format specs (BIDS names, sidecars),
@@ -923,3 +912,5 @@ results through the planning session, and gives decisions through it.
     that the boundary is a contrast feature of the profiles. τ is to
     keep that contrast level as it keeps the bands of the cortex. The WM
     label's face is not a term of any τ candidate but R1 and R2.
+13. (2026-12-20) Item 4 is started, with D2a-wO (D2a with the data normal
+    on the tissue of Ω) as the second start field.
