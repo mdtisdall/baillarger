@@ -2,8 +2,9 @@
 
 A binary mask fixes only which voxel centres are inside; its surface is a staircase. The
 field phi here keeps every voxel's sign (phi >= eps inside the mask, phi <= -eps
-outside) and is otherwise as smooth as it can be: it minimises the thin-plate energy,
-the sum of its squared second derivatives,
+outside; thin_plate can leave chosen voxels without a sign) and is otherwise as smooth
+as it can be: it minimises the thin-plate energy, the sum of its squared second
+derivatives,
 
     E(phi) = sum over voxels of phi_xx^2 + phi_yy^2 + phi_zz^2
                                 + 2 (phi_xy^2 + phi_xz^2 + phi_yz^2)
@@ -175,6 +176,7 @@ def thin_plate(
     max_iter: int = MAX_ITER,
     start: F32 | None = None,
     held: Bool | None = None,
+    unsigned: Bool | None = None,
 ) -> tuple[F32, Solve]:
     """The antialiased field of mask (module docstring): phi with phi >= eps on the
     mask, phi <= -eps off it, minimising the thin-plate energy in the band |sd| <= band,
@@ -184,7 +186,13 @@ def thin_plate(
     start: the field the solve starts from (default sd). held: voxels that keep their
     start value and do not move (default none); the other voxels outside the band take
     sd. A local solve (local_solve) gives a crop of an earlier field as start and holds
-    the voxels far from an edit. With neither, the solve is the full solve above."""
+    the voxels far from an edit. With neither, the solve is the full solve above.
+
+    unsigned: voxels with no sign constraint (default none). In the band they are free
+    and take the thin-plate value, of either sign. Outside the band they take sd (or
+    their start value if held), as the other voxels there do. The stop test also
+    watches them and their 6-neighbours in the band. With none, the solve is the one
+    above, bit for bit."""
     m = np.asarray(mask, bool)
     tdev = dev.torch if dev.torch is not None else torch.device("cpu")
     sd = signed_distance(m, band + 3.0)
@@ -197,6 +205,14 @@ def thin_plate(
         if start is None:
             raise ValueError("held voxels need a start field")
         free_np &= ~h
+    signed_np = np.ones(m.shape, bool)
+    watch_np = next_to_boundary(m)
+    if unsigned is not None:
+        u = np.asarray(unsigned, bool)
+        if u.shape != m.shape:
+            raise ValueError(f"unsigned {u.shape} is not on the mask's grid {m.shape}")
+        signed_np = ~u
+        watch_np = watch_np | ndi.binary_dilation(u)
     if start is not None:
         s0 = np.asarray(start, np.float32)
         if s0.shape != m.shape:
@@ -204,9 +220,10 @@ def thin_plate(
         if held is not None:
             fixed_np = np.where(h, s0, sd).astype(np.float32)
     free = torch.as_tensor(free_np, device=tdev)
-    lo = torch.as_tensor(m, device=tdev) & free
-    hi = torch.as_tensor(~m, device=tdev) & free
-    watch = torch.as_tensor(next_to_boundary(m), device=tdev) & free
+    signed = torch.as_tensor(signed_np, device=tdev) & free
+    lo = torch.as_tensor(m, device=tdev) & signed
+    hi = torch.as_tensor(~m, device=tdev) & signed
+    watch = torch.as_tensor(watch_np, device=tdev) & free
     fixed = torch.as_tensor(fixed_np, device=tdev)
     x0 = fixed if start is None else torch.as_tensor(s0, device=tdev)
     L = _lipschitz(tdev)
