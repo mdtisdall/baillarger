@@ -254,12 +254,28 @@ def read_field(out: Path, name: str = TAU) -> np.ndarray:
 DILATE_MM = 0.48
 
 
-def data_normal(box: PL.PatchBox, noise_path: Path, cache: Path | None = None) -> tuple[np.ndarray, np.ndarray]:
+def orient_variant(dilate_mm: float = DILATE_MM, omega: bool = False) -> tuple[str, str]:
+    """(candidate-name suffix, cache file name) of a data-normal variant:
+    the default dilation DILATE_MM → ("", "orient.npz"); another dilation d →
+    ("-w<10 d>", "orient-dil<d>mm.npz"), e.g. 1.2 → "-w12"; the tissue of Ω as
+    the mask (no label) → ("-wO", "orient-wO.npz"; that cache depends on the
+    surface, so it lives beside the surface's candidates)."""
+    if omega:
+        return "-wO", "orient-wO.npz"
+    if abs(dilate_mm - DILATE_MM) < 1e-9:
+        return "", "orient.npz"
+    return f"-w{dilate_mm * 10:g}", f"orient-dil{dilate_mm:g}mm.npz"
+
+
+def data_normal(box: PL.PatchBox, noise_path: Path, cache: Path | None = None, dilate_mm: float = DILATE_MM,
+                mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """n̂ (box, 3; unit, box-voxel axes, sign arbitrary) and its coherence c
-    (box) from orient.orient_arrays on the box with the cortex label dilated
-    by DILATE_MM, then streamlines.eigen. Where orient gives no value (the
-    tensor is NaN), n̂ = 0 and c = 0 (the metric is then the identity, the
-    alignment term absent). With cache, read from / written to that .npz."""
+    (box) from orient.orient_arrays on the box with a mask, then
+    streamlines.eigen. The mask: the cortex label dilated by dilate_mm
+    (default DILATE_MM), or `mask` when given (for the tissue of Ω: no label
+    enters). Where orient gives no value (the tensor is NaN), n̂ = 0 and c = 0
+    (the metric is then the identity, the alignment term absent). With cache,
+    read from / written to that .npz (written atomically)."""
     if cache is not None and Path(cache).exists():
         z = np.load(cache)
         return z["n"], z["c"]
@@ -267,8 +283,11 @@ def data_normal(box: PL.PatchBox, noise_path: Path, cache: Path | None = None) -
     from baillarger.orient_noise import read_noise
     from baillarger.streamlines import eigen
 
-    dc = ndi.distance_transform_edt(~box.cortex, sampling=box.vox)
-    ctx = dc <= DILATE_MM + 1e-6
+    if mask is None:
+        dc = ndi.distance_transform_edt(~box.cortex, sampling=box.vox)
+        ctx = dc <= dilate_mm + 1e-6
+    else:
+        ctx = np.asarray(mask, bool)
     res = O.orient_arrays(box.echoes.astype(np.float64), ctx, read_noise(noise_path), box.vox)
     T = np.asarray(res["tensor"], np.float64)
     bad = ~np.all(np.isfinite(T), axis=0)
@@ -276,9 +295,35 @@ def data_normal(box: PL.PatchBox, noise_path: Path, cache: Path | None = None) -
     n = np.where(bad[..., None], 0.0, n).astype(np.float32)
     c = np.where(bad, 0.0, c).astype(np.float32)
     if cache is not None:
+        import os
+
         Path(cache).parent.mkdir(parents=True, exist_ok=True)
-        np.savez(cache, n=n, c=c, mask=ctx)
+        tmp = Path(cache).with_name(f"{Path(cache).stem}.tmp-{os.getpid()}.npz")
+        np.savez(tmp, n=n, c=c, mask=ctx, dilate_mm=np.nan if mask is not None else dilate_mm)
+        os.replace(tmp, cache)
     return n, c
+
+
+#: bins of the signed distance from the WM-label face (mm; + inside WM), for
+#: tables only: the label bins the voxels and enters no term
+WM_FACE_BINS = (-np.inf, -1.0, -0.48, -0.24, 0.0, 0.24, 0.48, 0.72, 1.2, np.inf)
+
+
+def wm_face_distance(box: PL.PatchBox) -> np.ndarray:
+    """Signed distance (mm) of each voxel centre from the WM label's face:
+    the distance to the nearest voxel centre of the other class (WM / not WM)
+    minus half the mean voxel size; + inside WM, − outside."""
+    h = 0.5 * float(np.mean(box.vox))
+    wm = np.asarray(box.wm, bool)
+    out_ = ndi.distance_transform_edt(~wm, sampling=box.vox) - h
+    in_ = ndi.distance_transform_edt(wm, sampling=box.vox) - h
+    d: np.ndarray = np.where(wm, in_, -out_)
+    return d
+
+
+def wm_face_bin_labels() -> list[str]:
+    b = WM_FACE_BINS
+    return [f"{b[i]:g} … {b[i + 1]:g}" for i in range(len(b) - 1)]
 
 
 # ------------------------------------------------------------------ the level-line figure

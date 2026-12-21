@@ -23,7 +23,13 @@ What a call runs:
   difference in OUT_ROOT/D2-grid/run.json; FIG_DIR/D2-grid-<box>.png.
 
 The data normal n̂ and c come from patch_tau_lib.data_normal, cached at
-OUT_ROOT/../../<box>/orient.npz (read if it exists).
+OUT_ROOT/../../<box>/orient.npz (read if it exists). Variants (options):
+--orient-dilate-mm D (the cortex label dilated by D; default 0.48, cached
+at OUT_ROOT/../../<box>/orient-dil<D>mm.npz) or --orient-omega (the tissue of
+Ω as the mask, no label; cached at OUT_ROOT/orient-wO.npz). A variant's
+candidates carry its suffix (patch_tau_lib.orient_variant: -w12, -wO):
+OUT_ROOT/D2a-w12 ... --stages: the stages to run, in order (default abc; a
+later stage starts from the one before, so "a" alone is D2a only).
 
 The residuals (all linear in τ; τ in mm; h_a the voxel size along axis a in
 mm; ĝ₀ the lagged unit direction in which τ rises):
@@ -512,12 +518,13 @@ class Problem:
 def run_stages(P: Problem, x_start: np.ndarray, g_start: np.ndarray,
                on_solve: Callable[[str, int, np.ndarray], None] | None = None,
                check: Callable[[np.ndarray], dict] | None = None,
+               stages: tuple[str, ...] = STAGES,
                ) -> dict[str, dict[str, Any]]:
     """D2a → D2b → D2c, SOLVES solves each; ĝ₀ lagged between solves. Returns
     per stage {"Solves": [...], "x": final τ (n,)}."""
     x, g = x_start.copy(), g_start.copy()
     out: dict[str, dict[str, Any]] = {}
-    for s in STAGES:
+    for s in stages:
         rows = []
         for k in range(1, SOLVES + 1):
             xn, info = P.solve(g, x, STAGE_TERMS[s])
@@ -612,8 +619,11 @@ def code_checks(vox: np.ndarray) -> list[dict]:
 
 # ------------------------------------------------------------------ inputs
 
-def orient_cache(out_root: Path, box_name: str) -> Path:
-    return Path(out_root).parent.parent / box_name / "orient.npz"
+def orient_cache(out_root: Path, box_name: str, dilate_mm: float = TL.DILATE_MM, omega: bool = False) -> Path:
+    name = TL.orient_variant(dilate_mm, omega)[1]
+    if omega:
+        return Path(out_root) / name
+    return Path(out_root).parent.parent / box_name / name
 
 
 def data_on_omega(om: TL.Omega, n_grid: np.ndarray, c_grid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -641,19 +651,22 @@ def mode_stages(args: argparse.Namespace, box: PL.PatchBox, surf: TL.Surf, om: T
     box_name = Path(args.box_dir).name
     checks = code_checks(box.vox)
     P = Problem(Data(surf.phi, om, box.vox, nh, cc), box_name)
-    figs: dict[str, dict[str, np.ndarray]] = {s: {} for s in STAGES}
+    sx = args.suffix
+    stages = tuple(args.stages)
+    figs: dict[str, dict[str, np.ndarray]] = {s: {} for s in stages}
 
     def on_solve(s: str, k: int, x: np.ndarray) -> None:
-        d = Path(args.out_root) / f"D2{s}"
+        d = Path(args.out_root) / f"D2{s}{sx}"
         write_stage(d, s, k, x, om, box.save)
-        figs[s][f"D2{s} solve {k}"] = om.to_grid(x)
+        figs[s][f"D2{s}{sx} solve {k}"] = om.to_grid(x)
 
-    res = run_stages(P, -om.d0, om.g, on_solve=on_solve)
-    for s in STAGES:
-        d = Path(args.out_root) / f"D2{s}"
+    res = run_stages(P, -om.d0, om.g, on_solve=on_solve, stages=stages)
+    for s in stages:
+        d = Path(args.out_root) / f"D2{s}{sx}"
         run = PL.Run(d, settings())
         run.t0 = T_START  # Seconds: the whole run (all stages and the checks)
         run.rec["Settings"]["Terms"] = STAGE_TERMS[s]
+        run.rec["Orient"] = args.orient_note
         run.rec["Start"] = "D0 (τ = −D0, ĝ_D0)" if s == "a" else f"D2{chr(ord(s) - 1)}'s last solve and its unit gradient"
         run.rec["Axes"] = axes
         run.rec["OmegaSource"] = args.omega_source
@@ -662,9 +675,9 @@ def mode_stages(args: argparse.Namespace, box: PL.PatchBox, surf: TL.Surf, om: T
         run.count(**P.counts())
         run.rec["Solves"] = table(res[s]["Solves"])
         TL.write_field(d, TL.TAU, om.to_grid(res[s]["x"]), box)
-        fig = Path(args.fig_dir) / f"D2{s}-{box_name}.png"
+        fig = Path(args.fig_dir) / f"D2{s}{sx}-{box_name}.png"
         TL.level_figure(box, figs[s], surf.phi, fig,
-                        title=f"D2{s} ({box_name}): solves 1–3, τ level lines every 0.25 (a.u.), surface cyan")
+                        title=f"D2{s}{sx} ({box_name}): solves 1–3, τ level lines every 0.25 (a.u.), surface cyan")
         run.count(Figure=str(fig))
         run.done()
 
@@ -672,8 +685,9 @@ def mode_stages(args: argparse.Namespace, box: PL.PatchBox, surf: TL.Surf, om: T
 def mode_from_d1(args: argparse.Namespace, box: PL.PatchBox, surf: TL.Surf, om: TL.Omega,
                  nh: np.ndarray, cc: np.ndarray, est: dict, axes: str) -> None:
     box_name = Path(args.box_dir).name
-    d = Path(args.out_root) / "D2c-fromD1"
+    d = Path(args.out_root) / f"D2c-fromD1{args.suffix}"
     run = PL.Run(d, settings())
+    run.rec["Orient"] = args.orient_note
     run.t0 = T_START
     run.rec["Axes"] = axes
     run.rec["OmegaSource"] = args.omega_source
@@ -895,6 +909,11 @@ def main() -> None:
     ap.add_argument("--grid-check", action="store_true")
     ap.add_argument("--checks-only", action="store_true")
     ap.add_argument("--estimate-only", action="store_true")
+    ap.add_argument("--orient-dilate-mm", type=float, default=TL.DILATE_MM,
+                    help="the data normal's mask: the cortex label dilated by this (default %(default)s mm)")
+    ap.add_argument("--orient-omega", action="store_true",
+                    help="the data normal's mask: the tissue of Ω (no label)")
+    ap.add_argument("--stages", default="".join(STAGES), help="stages to run, in order (default %(default)s)")
     ap.add_argument("--mem-limit-gb", type=float, default=MEM_LIMIT_GB,
                     help="skip a grid whose memory estimate exceeds this (default %(default)s)")
     args = ap.parse_args()
@@ -908,15 +927,28 @@ def main() -> None:
         run.done()
         return
     surf = TL.load_surface(Path(args.surface_dir), box)
-    n_grid, c_grid = TL.data_normal(box, Path(args.noise), orient_cache(Path(args.out_root), box_name))
-    log(f"data normal: {int((c_grid > 0).sum())} voxels with c > 0")
+    if args.stages and (set(args.stages) - set(STAGES) or "".join(sorted(args.stages)) != args.stages
+                        or args.stages[0] != "a"):
+        raise SystemExit(f"--stages {args.stages!r}: a prefix of abc in order, from a")
+    if (args.orient_omega or abs(args.orient_dilate_mm - TL.DILATE_MM) > 1e-9) and args.grid_check:
+        raise SystemExit("the grid check runs with the default data normal only")
+    args.suffix = TL.orient_variant(args.orient_dilate_mm, args.orient_omega)[0]
+    t0 = time.time()
+    om, om_src = omega_cached(surf, box, Path(args.out_root))
+    om_s = time.time() - t0
+    cache = orient_cache(Path(args.out_root), box_name, args.orient_dilate_mm, args.orient_omega)
+    t0 = time.time()
+    n_grid, c_grid = TL.data_normal(box, Path(args.noise), cache, dilate_mm=args.orient_dilate_mm,
+                                    mask=om.mask if args.orient_omega else None)
+    args.orient_note = {"Mask": "tissue of Ω (no label)" if args.orient_omega
+                        else f"cortex label dilated {args.orient_dilate_mm} mm",
+                        "Cache": str(cache), "Seconds": round(time.time() - t0, 2), "Suffix": args.suffix}
+    log(f"data normal ({args.orient_note['Mask']}): {int((c_grid > 0).sum())} voxels with c > 0")
     if args.grid_check:
         mode_grid(args, box, surf.phi, n_grid, c_grid, axes)
         return
-    t0 = time.time()
-    om, om_src = omega_cached(surf, box, Path(args.out_root))
     args.omega_source = om_src
-    log(f"Ω: {om.n} voxels ({time.time() - t0:.1f} s), {om_src}")
+    log(f"Ω: {om.n} voxels ({om_s:.1f} s), {om_src}")
     nh, cc = data_on_omega(om, n_grid, c_grid)
     est = estimate(om, cc, nh)
     log(f"memory estimate: {json.dumps(est)}")
