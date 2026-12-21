@@ -450,3 +450,117 @@ def edge_depth_of(cols: Columns, d0_columns: Path, edges: Path) -> np.ndarray:
     idx = {int(v): i for i, v in enumerate(v3)}
     m = np.array([idx.get(int(v), -1) for v in cols.vertex])
     return np.where(m >= 0, e3[np.maximum(m, 0)], np.nan)
+
+
+def splat_sums(xyz: np.ndarray, delta: np.ndarray, shape: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
+    """The trilinear splat's numerator Σ w δ and denominator Σ w on the box
+    grid (splat's mean is their ratio)."""
+    mean, den = splat(xyz, delta, shape)
+    num = np.where(den > 0, mean * den, 0.0)
+    return num, den
+
+
+#: the second write-back's floor on the smoothed weight
+W2_MIN_WEIGHT = 1e-3
+
+
+def harmonic_fill(values: np.ndarray, known: np.ndarray, domain: np.ndarray, rtol: float = 1e-8,
+                  maxiter: int = 50000) -> tuple[np.ndarray, dict[str, Any]]:
+    """values on domain: the known voxels as given; the others the solution
+    of the 6-neighbour graph Laplace equation on the domain's unknown voxels
+    with the known ones as Dirichlet values and zero flux across the domain's
+    border (a neighbour outside the domain is left out of the stencil).
+    Unknown connected parts with no known neighbour stay NaN (counted). CG
+    (scipy.sparse.linalg.cg) with the diagonal as preconditioner."""
+    import scipy.sparse as sp
+    from scipy.sparse.csgraph import connected_components
+    from scipy.sparse.linalg import LinearOperator, cg
+
+    shape = values.shape
+    unk = domain & ~known
+    idx = -np.ones(shape, np.int64)
+    ui = np.argwhere(unk)
+    n = len(ui)
+    idx[tuple(ui.T)] = np.arange(n)
+    rows, cols, diag, rhs = [], [], np.zeros(n), np.zeros(n)
+    kv = np.where(known, values, 0.0)
+    for ax in range(3):
+        for s in (-1, 1):
+            nb = ui.copy()
+            nb[:, ax] += s
+            inb = (nb[:, ax] >= 0) & (nb[:, ax] < shape[ax])
+            src = np.flatnonzero(inb)
+            q = tuple(nb[inb].T)
+            ind = domain[q]
+            src, q = src[ind], tuple(np.asarray(c)[ind] for c in q)
+            diag[src] += 1.0
+            isk = known[q]
+            np.add.at(rhs, src[isk], kv[q][isk])
+            uu = ~isk
+            rows.append(src[uu])
+            cols.append(idx[q][uu])
+    r_, c_ = np.concatenate(rows), np.concatenate(cols)
+    adj = sp.csr_matrix((np.ones(len(r_)), (r_, c_)), shape=(n, n))
+    ncomp, comp = connected_components(adj, directed=False)
+    anchored = np.zeros(ncomp, bool)
+    anchored[np.unique(comp[rhs != 0])] = True
+    # a component touching a known voxel whose value is 0 is anchored too: count Dirichlet neighbours
+    nk = diag - np.asarray(adj.sum(1)).ravel()
+    anchored[np.unique(comp[nk > 0])] = True
+    keep = anchored[comp]
+    A = (sp.diags(diag) - adj).tocsr()[keep][:, keep]
+    b = rhs[keep]
+    dinv = 1.0 / diag[keep]
+    M = LinearOperator(A.shape, matvec=lambda x: dinv * x)
+    it = [0]
+
+    def cb(_: Any) -> None:
+        it[0] += 1
+
+    x, flag = cg(A, b, rtol=rtol, maxiter=maxiter, M=M, callback=cb)
+    rel = float(np.linalg.norm(A @ x - b) / max(np.linalg.norm(b), 1e-300))
+    out = np.where(known & domain, values, np.nan)
+    sol = np.full(n, np.nan)
+    sol[keep] = x
+    out[tuple(ui.T)] = sol
+    info = dict(Unknowns=int(n), UnknownsFilled=int(keep.sum()), UnknownsNotAnchored=int((~keep).sum()),
+                Components=int(ncomp), CGIterations=it[0], CGFlag=int(flag), CGRelResidual=rel, CGRtol=rtol)
+    return out, info
+
+
+def writeback2(xyz: np.ndarray, delta: np.ndarray, domain: np.ndarray, sigma_vox: float
+               ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """The second write-back of δ: the trilinear splat's numerator and
+    denominator, each smoothed by a Gaussian of sigma_vox voxels
+    (scipy.ndimage.gaussian_filter, its default truncation), their ratio where
+    the smoothed denominator is ≥ W2_MIN_WEIGHT (measured), then
+    harmonic_fill on the rest of the domain (filled). Returns δ on the grid
+    (NaN outside the domain), the source (1 measured, 2 filled, 0 none) and
+    the fill's info."""
+    from scipy.ndimage import gaussian_filter
+
+    num, den = splat_sums(xyz, delta, domain.shape)
+    ns, ds = gaussian_filter(num, sigma_vox), gaussian_filter(den, sigma_vox)
+    meas = domain & (ds >= W2_MIN_WEIGHT)
+    d0 = np.where(meas, ns / np.maximum(ds, 1e-300), np.nan)
+    d, info = harmonic_fill(d0, meas, domain)
+    src = np.zeros(domain.shape, np.int8)
+    src[meas] = 1
+    src[domain & ~meas & np.isfinite(d)] = 2
+    return d, src, info
+
+
+def trilinear(grid: np.ndarray, xyz: np.ndarray) -> np.ndarray:
+    """grid read at box voxel coordinates xyz (..., 3), trilinear; NaN if any
+    of the 8 voxels is NaN or outside."""
+    from scipy.ndimage import map_coordinates
+
+    p = xyz.reshape(-1, 3)
+    ok = np.isfinite(p).all(1)
+    out = np.full(len(p), np.nan)
+    g = np.nan_to_num(grid, nan=0.0)
+    m = np.isfinite(grid).astype(np.float64)
+    v = map_coordinates(g, p[ok].T, order=1, mode="constant", cval=0.0)
+    w = map_coordinates(m, p[ok].T, order=1, mode="constant", cval=0.0)
+    out[np.flatnonzero(ok)] = np.where(w > 1 - 1e-9, v, np.nan)
+    return out.reshape(xyz.shape[:-1])
