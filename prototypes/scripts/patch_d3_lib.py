@@ -57,8 +57,8 @@ class Columns:
     raw: dict[str, Any]  # the whole columns.npz
 
 
-def load_columns(start_dir: Path, end_depth: float = END_DEPTH) -> Columns:
-    p = Path(start_dir) / f"columns-end{end_depth:g}" / "columns.npz"
+def load_columns(start_dir: Path, end_depth: float = END_DEPTH, suffix: str = "") -> Columns:
+    p = Path(start_dir) / f"columns-end{end_depth:g}{suffix}" / "columns.npz"
     z = dict(np.load(p))
     u_all = np.asarray(z["u_coord"], np.float64)
     keep = u_all <= end_depth + 1e-9
@@ -226,3 +226,30 @@ def roughness(pairs: np.ndarray, r: np.ndarray, tau: np.ndarray, S: np.ndarray, 
             AbsS_p50_p90_p99=([round(float(x), 4) for x in np.percentile(sj, [50, 90, 99])] if sj.size else None),
             WeightZeroShare=round(float((wt[:, j] <= 0).mean()), 4))
     return out
+
+
+def disc_mean(F: np.ndarray, valid: np.ndarray, uv: np.ndarray, rho: float) -> tuple[np.ndarray, list[float]]:
+    """Each column's features at each sample index replaced by the mean over
+    the columns within rho (mm) on the flat map (a plain disc mean of their
+    valid samples, the centre column included); valid where the centre
+    column's sample is (it always has itself). rho = 0: F unchanged. Returns
+    (F', per feature SD(F' over valid) / SD(F over valid))."""
+    if rho <= 0:
+        return F, [1.0] * F.shape[0]
+    from scipy.sparse import csr_matrix
+    from scipy.spatial import cKDTree
+
+    pairs = cKDTree(uv).query_pairs(rho, output_type="ndarray")
+    N = len(uv)
+    i = np.concatenate([pairs[:, 0], pairs[:, 1], np.arange(N)])
+    j = np.concatenate([pairs[:, 1], pairs[:, 0], np.arange(N)])
+    A = csr_matrix((np.ones(len(i)), (i, j)), shape=(N, N))
+    V = valid.astype(np.float64)
+    cnt = A @ V
+    out = np.zeros_like(F)
+    ratio = []
+    for f in range(F.shape[0]):
+        m = (A @ (F[f] * V)) / np.maximum(cnt, 1.0)
+        out[f] = np.where(valid, m, 0.0)
+        ratio.append(round(float(np.std(out[f][valid]) / np.std(F[f][valid])), 4))
+    return out, ratio

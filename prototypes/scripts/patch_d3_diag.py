@@ -242,6 +242,8 @@ def closure(run: PL.Run, box: PL.PatchBox, s: SL.Surface, cols: DL.Columns, F: n
         sep[f"{a:g}-{b:g}"] = row
     el = np.linalg.norm(s.V_mm[cols.vertex[pairs[:, 0]]] - s.V_mm[cols.vertex[pairs[:, 1]]], axis=1)
     run.count(Separation=sep, MeshEdgeMM_p5_p50_p95=pq(el, [5, 50, 95]))
+    dr = np.abs(r[pairs[:, 0]] - r[pairs[:, 1]])
+    run.count(RoughnessR={f"{a:g}-{b:g}": pq(dr[:, band_cols(tau, a, b)], [50, 90]) for a, b in BANDS})
 
     nb = cKDTree(cols.uv).query_ball_point(cols.uv, TANGENT_MM)
     offs: dict[str, Any] = {}
@@ -280,10 +282,18 @@ def main(argv: list[str]) -> None:
                                Fit="flattening.fit, line preconditioner, first values"))
     box = PL.load_box(box_dir)
     s = SL.read_surface(surf_dir, box)
-    cols = DL.load_columns(start_dir)
+    ref_set = json.loads((ref_dir / "run.json").read_text())["Settings"]
+    cols = DL.load_columns(start_dir, suffix=ref_set.get("ColumnsSuffix", ""))
     N = len(cols.vertex)
     F, _ = DL.features(cols.echoes, cols.valid)
     M = cols.valid
+    rho = float(ref_set.get("Rho", 0.0))
+    run.setting(Rho=rho, ColumnsSuffix=ref_set.get("ColumnsSuffix", ""),
+                RhoNote="REF's disc mean of the features (patch_d3_lib.disc_mean), applied as REF does; in passes "
+                        "after each resampling")
+    F_raw = F
+    if rho > 0:
+        F, _ = DL.disc_mean(F, M, cols.uv, rho)
     pairs = DL.pairs_from_mesh(s.F, cols.vertex)
     with np.load(ref_dir / "horizons.npz") as h:
         r_ref, z_ref, tau = h["r"], h["z"], h["tau"]
@@ -320,7 +330,9 @@ def main(argv: list[str]) -> None:
         reps = [pass_report(Z, tau, r_ref, pairs, float(M.mean()))]
         log(f"pass 1 (REF): {json.dumps(reps[0]['Bands'])}")
         for k in range(2, PASSES + 1):
-            Fk, Mk = resample_at(F, M, Z, tau, cols.u)
+            Fk, Mk = resample_at(F_raw, M, Z, tau, cols.u)
+            if rho > 0:
+                Fk, _ = DL.disc_mean(Fk, Mk, cols.uv, rho)
             ps = FG.pair_shifts(Fk, Mk, pairs, DL.STEP)
             wp = fit(ps, N)
             t = tau[None] + wp.r

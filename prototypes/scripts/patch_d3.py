@@ -203,6 +203,9 @@ def main() -> None:
     ap.add_argument("--echoes", default="1,2", help="feature echoes, 1-based (echo 3 is refused)")
     ap.add_argument("--leave-out", type=float, default=0.0)
     ap.add_argument("--check", choices=("known-warp", "fixed-point"), default=None)
+    ap.add_argument("--columns-suffix", default="", help="columns-end4.4<suffix> (e.g. -u0)")
+    ap.add_argument("--rho", type=float, default=0.0,
+                    help="disc mean of the features over the columns within rho mm on the flat map (diagnostic)")
     ap.add_argument("--ref", type=Path, default=None)
     args = ap.parse_args()
     echoes = tuple(int(x) - 1 for x in args.echoes.split(","))
@@ -215,7 +218,7 @@ def main() -> None:
                     Step=DL.STEP, DTau=FG.DTAU, Eps=FG.EPS, Precond="line", SigD=0.16, SigW=0.32, SMax=SMAX,
                     Strain=(0.2 if args.estimator == "dyn" else None), LeaveOut=args.leave_out,
                     LeaveOutSeed=(LEAVE_OUT_SEED if args.leave_out else None), Check=args.check,
-                    Ref=(str(args.ref) if args.ref else None),
+                    Ref=(str(args.ref) if args.ref else None), ColumnsSuffix=args.columns_suffix, Rho=args.rho,
                     Features="log echo / its SD over the valid samples; no trend; nothing set by a label",
                     Pairs="surface mesh edges with both ends columns, each once, smaller vertex index first")
     run = PL.Run(args.out_dir, settings)
@@ -225,7 +228,7 @@ def main() -> None:
                  "weights' read as the same rule)")
     box = PL.load_box(args.box_dir)
     s = SL.read_surface(args.surface_dir, box)
-    cols = DL.load_columns(args.start_dir)
+    cols = DL.load_columns(args.start_dir, suffix=args.columns_suffix)
     N, n = cols.valid.shape
     F, sds = DL.features(cols.echoes, cols.valid, echoes)
     M = cols.valid
@@ -248,6 +251,10 @@ def main() -> None:
         q = np.stack([np.interp(cols.u, tr, zr[v], right=np.nan) for v in range(N)])
         F, M = DL.resample_features(F, M, np.nan_to_num(q, nan=-1.0))
         run.count(FixedPointValidShare=round(float(M.mean()), 4))
+    if args.rho > 0:
+        # after the resampling of a check: the second pass's disc mean is on its own resampled features
+        F, ratio = DL.disc_mean(F, M, cols.uv, args.rho)
+        run.count(FeatureSDRatioAfterDiscMean=ratio)
 
     out = np.zeros(N, bool)
     pairs = pairs_all

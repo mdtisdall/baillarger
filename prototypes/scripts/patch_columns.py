@@ -16,6 +16,12 @@ default), with the unfolded volume's path position at each step of depth
 (unfold_xyz: box voxel coordinates, first crossing as the echoes; NaN where
 the echoes are) for D3's write-back. Without the option, item 3's rules below.
 
+--start-snap-mm T (with --end-depth only; D3's columns): a column whose start
+value |τ_start| is at most T (D2's FIX_MM, 0.008) has its start coordinate
+set to 0, so the unfolded volume has a sample at u = 0 there, with the echoes
+at the start point. The output goes to columns-end<D>-u0/; the values set to 0
+are recorded (start_snapped, start_value_before_snap).
+
 BOX_DIR: a crop set of item 1 (patch_lib.load_box). SURFACE_DIR: a surface
 candidate of item 2 (field.nii.gz, surface_step-NNN.surf.gii). CAND_DIR: a τ
 candidate of item 3, item-3/<S>/<box>/<cand>, holding tau.nii.gz (kind "tau")
@@ -395,7 +401,8 @@ def pct(x: np.ndarray, q: list[float]) -> list[float] | None:
 
 def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, Any], dist: dict[str, Any],
                   level: np.ndarray, det: np.ndarray, boxname: str, args: list[str],
-                  normals: np.ndarray, end_depth: float | None = None) -> dict[str, Any]:
+                  normals: np.ndarray, end_depth: float | None = None,
+                  snap_mm: float | None = None) -> dict[str, Any]:
     t0 = time.time()
     kind, f = load_coordinate(cand)
     fc = continued(kind, f, surf)
@@ -410,6 +417,13 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
     tr = trace(x0, fc, grad, box.affine[:3, :3], sign, box.wm, surf.phi.astype(np.float64), end_depth)
     path, coord, stop = tr["path"], tr["coord"], tr["stop"]
     nc, ns = coord.shape
+    snapped = np.zeros(nc, bool)
+    before = coord[:, 0].copy()
+    if snap_mm is not None:
+        if end_depth is None:
+            raise SystemExit("--start-snap-mm needs --end-depth")
+        snapped = np.isfinite(before) & (np.abs(before) <= snap_mm)
+        coord[snapped, 0] = 0.0
     s = np.round(np.arange(ns) * STEP_MM, 6)
 
     # the WM event
@@ -472,7 +486,8 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
         if end_depth is not None:
             ux = first_crossing(deep, np.where(np.isfinite(vals[..., :1]), path, np.nan), u)
             ux[~np.isfinite(uf[..., :3]).all(-1)] = np.nan
-            out.update(unfold_xyz=ux.astype(np.float32), end_depth=np.float64(end_depth))
+            out.update(unfold_xyz=ux.astype(np.float32), end_depth=np.float64(end_depth),
+                       start_snapped=snapped, start_value_before_snap=before.astype(np.float32))
         depth_wm = np.where(has, deep[np.arange(nc), np.maximum(wm_step, 0)], np.nan)
         with np.errstate(invalid="ignore", divide="ignore"):
             fr = deep / depth_wm[:, None]
@@ -486,14 +501,15 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
     gu, gv, gc = flat_grid(flat["uv"])
     out.update(grid_u=gu, grid_v=gv, grid_col=gc)
 
-    od = cand / ("columns" if end_depth is None else f"columns-end{end_depth:g}")
+    od = cand / ("columns" if end_depth is None
+                 else f"columns-end{end_depth:g}" + ("-u0" if snap_mm is not None else ""))
     od.mkdir(parents=True, exist_ok=True)
     tmp = od / f"columns.tmp-{os.getpid()}.npz"
     np.savez_compressed(tmp, **out)
     os.replace(tmp, od / "columns.npz")
 
     figdir = cand.parent.parent / "figures"
-    sfx = "" if end_depth is None else f"-end{end_depth:g}"
+    sfx = "" if end_depth is None else f"-end{end_depth:g}" + ("-u0" if snap_mm is not None else "")
     figp = figure(out, figdir / f"unfold-{cand.name}{sfx}-{boxname}.png",
                   f"{cand.parent.parent.name} / {boxname} / {cand.name}: unfolded sections through the centre",
                   cand.name)
@@ -530,6 +546,9 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
                       grid_mm=GRID_MM),
         Counts=dict(
             columns=int(nc),
+            start_snapped=int(snapped.sum()),
+            start_value_snapped_p0_p5_p50_p95_p100=pct(before[snapped], [0, 5, 50, 95, 100]),
+            start_value_not_snapped_abs_p0_p50=pct(np.abs(before[~snapped]), [0, 50]),
             disc_vertices_unique=int(np.unique(orig).size),
             non_monotone_to_wm=int((~monotone).sum()),
             backstep_p50_p95_max_nonmonotone_to_wm=pct(back[~monotone], [50, 95, 100]),
@@ -574,6 +593,11 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
 
 def main(argv: list[str]) -> None:
     end_depth = None
+    snap_mm = None
+    if "--start-snap-mm" in argv:
+        k = argv.index("--start-snap-mm")
+        snap_mm = float(argv[k + 1])
+        argv = argv[:k] + argv[k + 2:]
     if "--end-depth" in argv:
         k = argv.index("--end-depth")
         end_depth = float(argv[k + 1])
@@ -598,7 +622,7 @@ def main(argv: list[str]) -> None:
         item3 = c.parent.parent.parent
         level = level_cache(box, item3 / boxname / "level.npz")
         det = O.log_echo(box.echoes.astype(np.float64)) - level
-        run_candidate(c, box, surf, flat, dist, level, det, boxname, argv, s.normals, end_depth)
+        run_candidate(c, box, surf, flat, dist, level, det, boxname, argv, s.normals, end_depth, snap_mm)
         del det
     print(f"total {time.time() - t0:.1f} s", flush=True)
 
