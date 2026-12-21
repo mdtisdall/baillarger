@@ -1,12 +1,14 @@
 """Work item 3 of docs/plans/patch-outside-in.md: the views and measures for τ
 ("Step 2: τ", "Columns and the unfolded volume", "Views and measures for τ").
 
-    patch_tau_measures.py ITEM1_DIR ITEM2_DIR ITEM3_SURF_DIR SURF_NAME
+    patch_tau_measures.py ITEM1_DIR ITEM2_DIR ITEM3_SURF_DIR SURF_NAME NOISE_JSON
 
 ITEM1_DIR: item-1 (the boxes, <box>/patch.nii.gz). ITEM2_DIR: item-2 (the
 surface SURF_NAME of each box at <box>/<SURF_NAME>). ITEM3_SURF_DIR:
 item-3/<SURF_NAME>, with <box>/<cand>/{tau,fraction}.nii.gz, run.json and
 columns/columns.npz (patch_columns.py), and item-3/<box>/orient.npz (n, c).
+NOISE_JSON: the orient noise file (orient-noise/1); its ThermalSigma per echo
+is the noise of the contrast edge's echo choice.
 
 Writes ITEM3_SURF_DIR/measures/: key.json (code letter -> candidate),
 measures.json, measures.md (tables; letters and names), run.json, and
@@ -41,6 +43,33 @@ Readings (literal; stated here, in run.json and in measures.md):
   past the WM event; the count of the first runs). Starts: columns whose start
   moved inward (start_moved) and columns with no valid start (start_shift_mm
   NaN).
+- The contrast edge (columns that have a WM event). The columns file's
+  entry_echoes: raw echoes at path offsets from the WM-label entry (step
+  0.04 mm). Mean profile, per echo: the median over the columns at each
+  offset from −1.0 to +1.0 mm; plateaus: the median of that profile over
+  offsets ≤ −0.6 mm (GM side) and ≥ +0.6 mm (WM side); scaled as (p − GM) /
+  (WM − GM); the half-level offset and the 10–90 width (s(0.9) − s(0.1)) are
+  first crossings scanning the offset upward from −1.0 (as item 2's edge
+  profile). Contrast = WM − GM; contrast to noise = |contrast| / ThermalSigma
+  of the echo. The echo used per column is the one with the largest contrast to
+  noise. Per column: every crossing of that echo's raw samples through the
+  half level (GM + WM) / 2 between two consecutive finite samples within
+  ± 0.6 mm of the entry (a sign change of p − half, or a sample equal to it),
+  linear between the samples; the edge is the crossing nearest the entry.
+  Columns with none and with more than one are counted. The edge's
+  coordinate: the columns file's entry_depth (−τ, or the fraction) at the
+  edge's offset, linear. Per-column edges: measures/edges/<letter>_<box>.npz.
+- Extended range: the column samples from the surface to the edge + 0.5 mm
+  of path. EV by depth there: as EV by depth, with the depth limit = the
+  coordinate at the edge's offset + 0.5 mm (columns without an edge, or
+  whose trace ends before that offset, are left out and counted). The trend
+  removed is NaN outside the cortex label dilated 0.48 mm, so the samples
+  counted (n) are given beside the raw echoes'.
+- Spreads of the coordinate (p5, p25, p50, p75, p95, IQR / median) at the
+  label entry (the entry_depth at offset 0), at the contrast edge, and at the
+  darkest band's minimum (τ: its fraction × the depth at the WM event; R1,
+  R2: its fraction); the slope (least squares) and Spearman ρ of the band's
+  coordinate against the edge's, over the columns that have both.
 - Guards, over the patch's voxels (item-1/<box>/patch.nii.gz): ∇f by
   patch_lib.gradient (the three-point derivative; surface value 0) with the
   domain = the voxels where the field is finite and φ > 0 (for τ files that
@@ -101,6 +130,7 @@ from __future__ import annotations
 
 import json
 import sys
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -132,6 +162,12 @@ CURV_SIGMA = 1.0
 RATIO_S = [1.0, 2.0, 3.0]
 SECTION_STEP = 0.16
 CROP_MARGIN = 3
+#: the contrast edge (see the module docstring), mm of path from the WM event
+EDGE_PROFILE_MM = 1.0
+EDGE_PLATEAU_MM = 0.6
+EDGE_WINDOW_MM = 0.6
+EDGE_MARGIN_MM = 0.5
+TOL = 1e-6
 PCTS = [50, 90, 99, 100]
 
 
@@ -339,6 +375,147 @@ def ev_depth(z: dict[str, np.ndarray]) -> dict[str, Any]:
             out[f"{name}_echo{e + 1}"] = {"EV": ev, "EVp": evp, "n": n}
     out["ColumnsWithEvent"] = int(np.isfinite(dw).sum())
     return out
+
+
+def first_up(off: np.ndarray, sc: np.ndarray, level: float) -> float:
+    """The first offset (scanning upward) where sc reaches level from below,
+    linear; NaN if none."""
+    a, b = sc[:-1], sc[1:]
+    with np.errstate(invalid="ignore"):
+        hit = (a < level) & (b >= level)
+    if not hit.any():
+        return float("nan")
+    j = int(np.argmax(hit))
+    return float(off[j] + (level - a[j]) / (b[j] - a[j]) * (off[j + 1] - off[j]))
+
+
+def spread(x: np.ndarray) -> dict[str, Any] | None:
+    x = np.asarray(x, np.float64)
+    x = x[np.isfinite(x)]
+    if x.size < 3:
+        return None
+    q = np.percentile(x, [5, 25, 50, 75, 95])
+    return {"n": int(x.size), **{f"p{k}": r(v) for k, v in zip((5, 25, 50, 75, 95), q, strict=True)},
+            "IQROverMedian": r((q[3] - q[1]) / q[2]) if q[2] != 0 else None}
+
+
+def interp_rows(off: np.ndarray, vals: np.ndarray, at: np.ndarray) -> np.ndarray:
+    """Per row, vals (n, K) on the offsets off (K,) at the offset at (n,),
+    linear between the two samples that bracket it; NaN if either is NaN or
+    at is outside."""
+    step = off[1] - off[0]
+    out = np.full(len(at), np.nan)
+    ok = np.isfinite(at) & (at >= off[0] - TOL) & (at <= off[-1] + TOL)
+    i = np.flatnonzero(ok)
+    t = (at[i] - off[0]) / step
+    j = np.clip(np.floor(t + TOL).astype(int), 0, len(off) - 2)
+    w = np.clip(t - j, 0.0, 1.0)
+    out[i] = (1 - w) * vals[i, j] + w * vals[i, j + 1]
+    return out
+
+
+def contrast_edge(z: dict[str, np.ndarray], sigma: np.ndarray) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    off = np.asarray(z["entry_offsets"], np.float64)
+    E = np.asarray(z["entry_echoes"], np.float64)
+    D = np.asarray(z["entry_depth"], np.float64)
+    has = np.asarray(z["wm_step"]) >= 0
+    nc = len(has)
+    sel = np.abs(off) <= EDGE_PROFILE_MM + TOL
+    o = off[sel]
+    rec: dict[str, Any] = {"ColumnsWithWMEvent": int(has.sum()), "Echoes": {}}
+    cnr = np.full(3, np.nan)
+    plateaus = {}
+    for e in range(3):
+        P = E[has][:, sel, e]
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            pooled = np.nanmedian(P, 0)
+        gm = float(np.nanmedian(pooled[o <= -EDGE_PLATEAU_MM + TOL]))
+        wm = float(np.nanmedian(pooled[o >= EDGE_PLATEAU_MM - TOL]))
+        sc = (pooled - gm) / (wm - gm) if wm != gm else np.full_like(pooled, np.nan)
+        h, w10, w90 = first_up(o, sc, 0.5), first_up(o, sc, 0.1), first_up(o, sc, 0.9)
+        cnr[e] = abs(wm - gm) / sigma[e]
+        plateaus[e] = (gm, wm)
+        rec["Echoes"][f"echo{e + 1}"] = {
+            "GM": r(gm, 2), "WM": r(wm, 2), "Contrast": r(wm - gm, 2), "ContrastToNoise": r(cnr[e], 3),
+            "HalfOffsetMM": r(h), "Offset10MM": r(w10), "Offset90MM": r(w90), "Width10to90MM": r(w90 - w10),
+            "ColumnsFiniteAtEveryOffset": int(np.isfinite(P).all(1).sum()),
+            "ColumnsFiniteAtPlus1mm": int(np.isfinite(P[:, -1]).sum()),
+            "ColumnsInWMPlateau": int(np.isfinite(P[:, o >= EDGE_PLATEAU_MM - TOL]).any(1).sum())}
+    if not np.isfinite(cnr).any():
+        rec["Note"] = "no finite mean profile"
+        return rec, {}
+    e = int(np.nanargmax(cnr))
+    gm, wm = plateaus[e]
+    half = 0.5 * (gm + wm)
+    rec["EchoUsed"] = e + 1
+    rec["HalfLevel"] = r(half, 2)
+    win = np.abs(off) <= EDGE_WINDOW_MM + TOL
+    ow = off[win]
+    d = E[:, win, e] - half
+    a, b = d[:, :-1], d[:, 1:]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        cross = np.isfinite(a) & np.isfinite(b) & (((a < 0) & (b >= 0)) | ((a > 0) & (b <= 0)))
+        x = ow[:-1][None, :] + a / (a - b) * (ow[1] - ow[0])
+    x = np.where(cross, x, np.nan)
+    ncross = cross.sum(1)
+    with np.errstate(invalid="ignore"):
+        best = np.nanargmin(np.where(np.isfinite(x), np.abs(x), np.inf), axis=1)
+    edge = np.where(ncross > 0, x[np.arange(nc), best], np.nan)
+    edge[~has] = np.nan
+    edge_depth = interp_rows(off, D, edge)
+    entry_depth = interp_rows(off, D, np.where(has, 0.0, np.nan))
+    lim_depth = interp_rows(off, D, edge + EDGE_MARGIN_MM)
+    rec["Crossings"] = {"None": int((has & (ncross == 0)).sum()), "One": int((has & (ncross == 1)).sum()),
+                        "MoreThanOne": int((has & (ncross > 1)).sum())}
+    rec["EdgeMinusEntryMM"] = {"n": int(np.isfinite(edge).sum()),
+                               **{f"p{k}": v for k, v in zip((1, 5, 25, 50, 75, 95, 99),
+                                                             pct(edge, [1, 5, 25, 50, 75, 95, 99]), strict=True)}}
+    arrays = {"edge_offset_mm": edge, "edge_depth": edge_depth, "entry_depth": entry_depth,
+              "limit_depth": lim_depth, "n_crossings": ncross, "echo": np.array(e + 1),
+              "half_level": np.array(half)}
+    return rec, arrays
+
+
+def ev_depth_to(z: dict[str, np.ndarray], lim: np.ndarray) -> dict[str, Any]:
+    """ev_depth with the depth limit lim (per column) for the WM event's depth."""
+    d = np.asarray(z["u_coord"], np.float64)
+    nb = int(np.ceil(d.max() / EV_DEPTH_BIN + 1e-9)) + 1
+    bins = np.floor(d / EV_DEPTH_BIN + 1e-9).astype(int)
+    B = np.broadcast_to(bins[None, :], z["unfold_dt"].shape[:2])
+    keep = d[None, :] <= lim[:, None]  # NaN: all False
+    out: dict[str, Any] = {}
+    for name, arr in (("dt", z["unfold_dt"]), ("raw", z["unfold"])):
+        for e in range(3):
+            x = np.where(keep, arr[..., e], np.nan)
+            ev, evp, n = explained(x.ravel(), B.ravel(), nb)
+            out[f"{name}_echo{e + 1}"] = {"EV": ev, "EVp": evp, "n": n}
+    has = np.asarray(z["wm_step"]) >= 0
+    out["ColumnsUsed"] = int(np.isfinite(lim).sum())
+    out["ColumnsLeftOut"] = int((has & ~np.isfinite(lim)).sum())
+    return out
+
+
+def edge_map_figure(letter: str, z: dict[str, np.ndarray], edge: np.ndarray, rec: dict[str, Any], fig_dir: Path,
+                    boxname: str) -> str:
+    plt = _plt()
+    col = z["grid_col"]
+    m = np.full(col.shape, np.nan)
+    m[col >= 0] = edge[col[col >= 0]]
+    fig, p = plt.subplots(figsize=(6.5, 5.5))
+    im = p.pcolormesh(*mesh_args(z, m), cmap="RdBu_r", vmin=-EDGE_WINDOW_MM, vmax=EDGE_WINDOW_MM, shading="nearest")
+    p.set_aspect("equal")
+    p.set_xlabel("flat u")
+    p.set_ylabel("flat v")
+    plt.colorbar(im, ax=p, label="contrast edge − label entry (mm of path; + = deeper)")
+    cr = rec.get("Crossings", {})
+    p.set_title(f"{letter} ({boxname}): contrast edge − WM-label entry, echo {rec.get('EchoUsed')}\n"
+                f"white: no crossing within ± {EDGE_WINDOW_MM} mm ({cr.get('None')} columns)", fontsize=9)
+    plt.tight_layout()
+    fp = fig_dir / f"{letter}_{boxname}_edge-minus-entry.png"
+    plt.savefig(fp, dpi=80)
+    plt.close()
+    return fp.name
 
 
 def neighbours(uv: np.ndarray, rad: float) -> sp.csr_matrix:
@@ -567,14 +744,20 @@ def find_grid_check(root: Path) -> dict[str, Any]:
     return out
 
 
-def main(item1: Path, item2: Path, item3s: Path, surf_name: str) -> None:
+def main(item1: Path, item2: Path, item3s: Path, surf_name: str, noise_path: Path) -> None:
+    from baillarger.orient_noise import read_noise
+
+    sigma = np.asarray(read_noise(noise_path).sigma, np.float64)
     out = item3s / "measures"
     figd = out / "figures"
     figd.mkdir(parents=True, exist_ok=True)
     run = PL.Run(out, {"Seed": SEED, "Fractions": FRACTIONS, "Depths": DEPTHS, "EVFractionBins": EV_FRAC_BINS,
                        "EVDepthBinMM": EV_DEPTH_BIN, "SmoothMM": SMOOTH_MM, "WindowMM": WINDOW_MM,
                        "PairMM": PAIR_MM, "Shifts": SHIFTS, "CMin": C_MIN, "CurvatureSigmaMM": CURV_SIGMA,
-                       "RatioS": RATIO_S, "SectionStepMM": SECTION_STEP})
+                       "RatioS": RATIO_S, "SectionStepMM": SECTION_STEP,
+                       "EdgeProfileMM": EDGE_PROFILE_MM, "EdgePlateauMM": EDGE_PLATEAU_MM,
+                       "EdgeWindowMM": EDGE_WINDOW_MM, "EdgeMarginMM": EDGE_MARGIN_MM,
+                       "Noise": str(noise_path), "ThermalSigma": sigma.tolist()})
     key = letters()
     (out / "key.json").write_text(json.dumps({v: k for k, v in sorted(key.items(), key=lambda kv: kv[1])}, indent=1))
     item3 = item3s.parent
@@ -673,11 +856,41 @@ def main(item1: Path, item2: Path, item3s: Path, surf_name: str) -> None:
                     rec["Starts"] = {"Moved": int(mv.sum()), "Failed": int((~np.isfinite(sh)).sum()),
                                      "ShiftMM_p50_p90_max": pct(sh[mv], [50, 90, 100]) if mv.any() else None}
                 rec["ColumnsWithWMEvent"] = int((np.asarray(z["wm_step"]) >= 0).sum())
+                if "stop_reason" in z:
+                    names = [str(x) for x in z["stop_reasons"]]
+                    sr = np.asarray(z["stop_reason"])
+                    rm = np.asarray(z["reach_mm"], np.float64)
+                    rm = rm[np.isfinite(rm)]
+                    rec["Reach"] = {"StopReasons": {k: int((sr == i).sum()) for i, k in enumerate(names)},
+                                    "P1_P5_P50": pct(rm, [1, 5, 50]), "Below1mm": int((rm < 1.0 - 1e-6).sum())}
                 rec["EVFraction"] = ev_fraction(z)
-                band, _, _ = darkest_band(z, ctx.H)
+                band, fmin, _ = darkest_band(z, ctx.H)
                 rec["DarkestBand"] = band
                 if str(z["kind"]) == "tau":
                     rec["EVDepth"] = ev_depth(z)
+                if "entry_echoes" in z:
+                    er, ea = contrast_edge(z, sigma)
+                    rec["ContrastEdge"] = er
+                    if ea:
+                        edir = out / "edges"
+                        edir.mkdir(exist_ok=True)
+                        np.savez_compressed(edir / f"{key[c]}_{bn}.npz", **ea)
+                        rec["ContrastEdge"]["Map"] = edge_map_figure(key[c], z, ea["edge_offset_mm"], er, figd, bn)
+                        if str(z["kind"]) == "tau":
+                            rec["EVDepthToEdge"] = ev_depth_to(z, ea["limit_depth"])
+                            band_depth = fmin * np.asarray(z["depth_wm"], np.float64)
+                        else:
+                            band_depth = fmin
+                        both = np.isfinite(band_depth) & np.isfinite(ea["edge_depth"])
+                        sp_: dict[str, Any] = {"AtEntry": spread(ea["entry_depth"]),
+                                               "AtEdge": spread(ea["edge_depth"]), "AtBand": spread(band_depth),
+                                               "BandVsEdge": {"n": int(both.sum())}}
+                        if both.sum() >= 3:
+                            rho, pv = stats.spearmanr(band_depth[both], ea["edge_depth"][both])
+                            sp_["BandVsEdge"].update(
+                                Slope=r(float(np.polyfit(ea["edge_depth"][both], band_depth[both], 1)[0])),
+                                SpearmanRho=r(rho), SpearmanP=r(pv, 6))
+                        rec["CoordinateSpreads"] = sp_
                     rec["DepthOverPathLength"] = depth_ratio(z)
                     dw = np.asarray(z["depth_wm"], np.float64)
                     rec["DepthAtWM_p5_p50_p95"] = pct(dw, [5, 50, 95])
@@ -805,6 +1018,7 @@ def markdown(M: dict[str, Any], key: dict[str, str]) -> str:
                          _g(d, "DepthOverPathLength", "s3", "MedianRatio"),
                          _g(d, "DepthOverPathLength", "s3", "n"), d.get("DepthAtWM_p5_p50_p95"),
                          d.get("ColumnsWithDepthWM")] for c, d in nm if "EVDepth" in d]))
+        L.append(edge_markdown(nm))
         L.append("### Noise floor within the box (|difference| at patch voxels, mm or fraction)\n")
         L.append(table(["pair", "n", "p50, p90, p99, max"],
                        [[k, v["n"], v["p50_p90_p99_max"]] for k, v in B["NoiseFloor"].items()]))
@@ -829,6 +1043,63 @@ def markdown(M: dict[str, Any], key: dict[str, str]) -> str:
     else:
         L.append("Not run: no D2-grid directory exists.\n")
     L.append(cost_section(M, key))
+    return "\n".join(L)
+
+
+def edge_markdown(nm: list[tuple[str, Any]]) -> str:
+    L = ["### Columns past the WM-label entry (columns file)\n\nStop reasons over all columns; reach = path "
+         "past the entry (mm), over the columns with an entry.\n"]
+    L.append(table(["cand", "letter", "start", "domain", "decrease", "tissue", "reach", "cap",
+                    "reach p1, p5, p50", "reach < 1 mm"],
+                   [[c, d["Letter"]] + [_g(d, "Reach", "StopReasons", k) for k in
+                                        ("start", "domain", "decrease", "tissue", "reach", "cap")]
+                    + [_g(d, "Reach", "P1_P5_P50"), _g(d, "Reach", "Below1mm")] for c, d in nm if "Reach" in d]))
+    L.append("### Contrast edge: mean profile at the WM-label entry (raw echoes, −1 … +1 mm of path)\n\n"
+             "Offsets in mm of path from the entry (+ = deeper). CNR = |WM − GM| / thermal σ of the echo.\n")
+    rows = []
+    for c, d in nm:
+        ce = d.get("ContrastEdge")
+        if not ce:
+            continue
+        for k in (1, 2, 3):
+            e = ce["Echoes"][f"echo{k}"]
+            rows.append([c, d["Letter"], k, e["GM"], e["WM"], e["Contrast"], e["ContrastToNoise"],
+                         e["HalfOffsetMM"], e["Width10to90MM"], e["ColumnsInWMPlateau"], e["ColumnsFiniteAtPlus1mm"],
+                         "yes" if ce.get("EchoUsed") == k else ""])
+    L.append(table(["cand", "letter", "echo", "GM plateau", "WM plateau", "contrast", "CNR", "half offset",
+                    "10–90 width", "cols in WM plateau", "cols finite at +1 mm", "used"], rows))
+    L.append("### Contrast edge per column (half-level crossing within ± 0.6 mm of the entry)\n")
+    L.append(table(["cand", "letter", "echo", "cols with entry", "no crossing", "one", "more than one",
+                    "edge − entry p1, p5, p25, p50, p75, p95, p99 (mm)", "map"],
+                   [[c, d["Letter"], _g(d, "ContrastEdge", "EchoUsed"), _g(d, "ContrastEdge", "ColumnsWithWMEvent"),
+                     _g(d, "ContrastEdge", "Crossings", "None"), _g(d, "ContrastEdge", "Crossings", "One"),
+                     _g(d, "ContrastEdge", "Crossings", "MoreThanOne"),
+                     [_g(d, "ContrastEdge", "EdgeMinusEntryMM", f"p{k}") for k in (1, 5, 25, 50, 75, 95, 99)],
+                     _g(d, "ContrastEdge", "Map")] for c, d in nm if "ContrastEdge" in d]))
+    L.append("### Explained variance by depth, surface to the contrast edge + 0.5 mm (τ candidates)\n\n"
+             "Same bins (0.08) and trend as the cortex-only table. n: samples counted.\n")
+    rows = []
+    for c, d in nm:
+        e = d.get("EVDepthToEdge")
+        if not e:
+            continue
+        rows.append([c, d["Letter"]] + [f"{_f(_g(e, f'{t}_echo{k}', 'EV'))} / {_f(_g(e, f'{t}_echo{k}', 'EVp'))}"
+                                        for t in ("dt", "raw") for k in (1, 2, 3)]
+                    + [_g(e, "dt_echo3", "n"), _g(e, "raw_echo3", "n"), e.get("ColumnsUsed"), e.get("ColumnsLeftOut")])
+    L.append(table(["cand", "letter"] + [f"{t} e{k} EV / EVp" for t in ("dt", "raw") for k in (1, 2, 3)]
+                   + ["n dt e3", "n raw e3", "columns", "left out"], rows))
+    L.append("### Spread of the coordinate (−τ, or the fraction) at the entry, the contrast edge and the band\n\n"
+             "p5, p25, p50, p75, p95; IQR / median. Band vs edge: least-squares slope of the band's coordinate on "
+             "the edge's, Spearman ρ.\n")
+
+    def five(x: Any) -> Any:
+        return None if not x else [x["p5"], x["p25"], x["p50"], x["p75"], x["p95"], x["IQROverMedian"]]
+    L.append(table(["cand", "letter", "at entry", "at edge", "at band", "band vs edge slope", "ρ", "p", "n"],
+                   [[c, d["Letter"], five(_g(d, "CoordinateSpreads", "AtEntry")),
+                     five(_g(d, "CoordinateSpreads", "AtEdge")), five(_g(d, "CoordinateSpreads", "AtBand")), _g(d, "CoordinateSpreads", "BandVsEdge", "Slope"),
+                     _g(d, "CoordinateSpreads", "BandVsEdge", "SpearmanRho"),
+                     _g(d, "CoordinateSpreads", "BandVsEdge", "SpearmanP"),
+                     _g(d, "CoordinateSpreads", "BandVsEdge", "n")] for c, d in nm if "CoordinateSpreads" in d]))
     return "\n".join(L)
 
 
@@ -875,6 +1146,6 @@ def cost_section(M: dict[str, Any], key: dict[str, str]) -> str:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5:
+    if len(sys.argv) != 6:
         sys.exit(__doc__)
-    main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
+    main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], Path(sys.argv[5]))

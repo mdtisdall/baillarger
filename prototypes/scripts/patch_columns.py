@@ -16,18 +16,38 @@ The tracer (new code). A column starts at each vertex of the surface's disc
 the disc splits gives one column per copy). It follows the direction in which
 the coordinate deepens: −∇τ for τ (depth = −τ rises), +∇f for a fraction f
 (f rises inward, from 0 at the outer surface). Steps are midpoint (RK2) steps
-of STEP_MM path length along the unit direction (in scanner mm), to PATH_MM or
-until the field, or its trilinear gradient, is NaN at a step's midpoint or end
-(the edge of Ω, beyond the continuation, or beyond the box: map_coordinates'
-cval is NaN). The gradient is trilinear from voxel gradients: central
+of STEP_MM path length along the unit direction (in scanner mm). The WM event
+(the label entry) is the first step whose nearest voxel has a WM label; it is
+only the place from which the reach past the boundary is counted. A column
+stops, with its reason (stop_reason, STOP_REASONS):
+- "domain": the field, or its trilinear gradient, is NaN at a step's midpoint
+  or end (the edge of Ω, beyond the continuation, or beyond the box:
+  map_coordinates' cval is NaN);
+- "decrease": after the WM event, the first step whose depth (−τ, or the
+  fraction) is below the previous step's (tolerance 0); that step is not kept;
+- "tissue": after the WM event, the first step outside the surface (trilinear
+  φ < 0); that step is not kept;
+- "reach": REACH_MM of path past the WM event (the last step kept);
+- "cap": PATH_MAX_MM of path (a column with no WM event ends here or at one of
+  the reasons above);
+- "start": no valid start (see below); the column is its start only.
+"decrease" and "tissue" apply only past the WM event, so the samples up to the
+event are the same as those of a trace without them (the measures on the
+cortex stay comparable). The reach past the event (reach_mm) is recorded per
+column; NaN without a WM event. The gradient is trilinear from voxel gradients: central
 differences of the continued field (one-sided where one neighbour is NaN; see
 voxel_gradient),
 per voxel index, mapped to mm by the affine. For this only, τ is continued two
 voxels outside the surface as + the distance to it (patch_tau_lib.
 continue_outside) and a fraction by its nearest value (continue_nearest). The
 coordinate recorded at each step is the trilinear value of that continued
-field. The WM event is the first step whose nearest voxel has a WM label; the
-column goes on past it.
+field.
+
+Along each column the raw echoes are also kept at fixed path offsets from the
+WM event (entry_offsets, ENTRY_BEFORE_MM before to REACH_MM after, step
+STEP_MM): entry_echoes (nc, K, 3) and the depth there, entry_depth (nc, K);
+NaN where the column has no such step (patch_tau_measures.py reads them for
+the contrast edge).
 
 The start. A column starts at its vertex when the start is valid there: the
 continued field and the direction (its trilinear gradient) are both finite.
@@ -82,10 +102,16 @@ from baillarger.viewer.flatmap import distortion, patch_flat_map
 
 #: the tracer's step (mm of path length) and its longest path (mm)
 STEP_MM = 0.04
-PATH_MM = 4.5
+PATH_MAX_MM = 8.0
+#: path past the WM event: the contrast-edge window (0.6 mm) plus the measures'
+#: margin past the edge (0.5 mm) plus one step, rounded up
+REACH_MM = 1.2
+#: the entry profile starts this far before the WM event (path)
+ENTRY_BEFORE_MM = 1.0
+STOP_REASONS = ("start", "domain", "decrease", "tissue", "reach", "cap")
 #: the unfolded volume's steps: depth (mm) for τ, fraction for R1/R2 and the thickness fraction
 DEPTH_STEP = 0.04
-DEPTH_TOP = 4.5
+DEPTH_TOP = 6.0
 FRAC_N = 60
 #: the flat grid of the views (mm); nearest column within GRID_MM
 GRID_MM = 0.16
@@ -137,13 +163,17 @@ def trilinear(vols: list[np.ndarray], p: np.ndarray) -> np.ndarray:
 
 # ------------------------------------------------------------------ the tracer
 
-def trace(x0_vox: np.ndarray, fc: np.ndarray, grad: np.ndarray, A: np.ndarray, sign: float) -> dict[str, np.ndarray]:
-    """Midpoint steps along sign * ∇f (unit in mm). A: 3x3 voxel -> mm."""
+def trace(x0_vox: np.ndarray, fc: np.ndarray, grad: np.ndarray, A: np.ndarray, sign: float,
+          wm: np.ndarray, phi: np.ndarray) -> dict[str, np.ndarray]:
+    """Midpoint steps along sign * ∇f (unit in mm). A: 3x3 voxel -> mm. The
+    stop rules: see the module docstring. sign * coord is the depth."""
     Ai = np.linalg.inv(A)
     AiT = Ai.T  # ∇_mm = Ai^T ∇_ijk
-    ns = int(round(PATH_MM / STEP_MM)) + 1
+    ns = int(round(PATH_MAX_MM / STEP_MM)) + 1
+    reach_steps = int(round(REACH_MM / STEP_MM))
     nc = len(x0_vox)
     gl = [grad[0], grad[1], grad[2]]
+    code = {k: i for i, k in enumerate(STOP_REASONS)}
 
     def direction(p: np.ndarray) -> np.ndarray:
         gi = trilinear(gl, p).T                 # (n, 3) per voxel index
@@ -159,6 +189,9 @@ def trace(x0_vox: np.ndarray, fc: np.ndarray, grad: np.ndarray, A: np.ndarray, s
     path[:, 0] = x0_vox
     coord[:, 0] = trilinear([fc], x0_vox)[0]
     alive = np.isfinite(coord[:, 0])
+    reason = np.full(nc, code["cap"], np.int8)
+    reason[~alive] = code["start"]
+    entry = np.where(alive & PL.nearest(wm, x0_vox).astype(bool), 0, -1).astype(np.int64)
     stop = np.zeros(nc, np.int64)
     for i in range(1, ns):
         idx = np.flatnonzero(alive)
@@ -171,12 +204,27 @@ def trace(x0_vox: np.ndarray, fc: np.ndarray, grad: np.ndarray, A: np.ndarray, s
         q = p + k2
         cq = trilinear([fc], q)[0]
         ok = np.isfinite(k1).all(1) & np.isfinite(k2).all(1) & np.isfinite(cq)
-        good = idx[ok]
-        path[good, i] = q[ok]
-        coord[good, i] = cq[ok]
-        stop[good] = i
+        reason[idx[~ok]] = code["domain"]
         alive[idx[~ok]] = False
-    return dict(path=path, coord=coord, stop=stop, alive_at_end=alive)
+        idx, q, cq = idx[ok], q[ok], cq[ok]
+        past = entry[idx] >= 0
+        with np.errstate(invalid="ignore"):
+            dec = past & (sign * cq < sign * coord[idx, i - 1])
+            out = past & ~dec & (trilinear([phi], q)[0] < 0)
+        reason[idx[dec]] = code["decrease"]
+        reason[idx[out]] = code["tissue"]
+        alive[idx[dec | out]] = False
+        keep = ~(dec | out)
+        idx, q, cq = idx[keep], q[keep], cq[keep]
+        path[idx, i] = q
+        coord[idx, i] = cq
+        stop[idx] = i
+        new = (entry[idx] < 0) & PL.nearest(wm, q).astype(bool)
+        entry[idx[new]] = i
+        done = (entry[idx] >= 0) & (i - entry[idx] >= reach_steps)
+        reason[idx[done]] = code["reach"]
+        alive[idx[done]] = False
+    return dict(path=path, coord=coord, stop=stop, alive_at_end=alive, stop_reason=reason, entry=entry)
 
 
 def start_points(x0_vox: np.ndarray, n_mm: np.ndarray, fc: np.ndarray, grad: np.ndarray,
@@ -338,7 +386,7 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
     xyz0 = surf.V_mm[orig]
     x0, shift = start_points(surf.V_vox[orig], normals[orig], fc, grad, box.affine[:3, :3])
     moved = np.isfinite(shift) & (shift > 0)
-    tr = trace(x0, fc, grad, box.affine[:3, :3], sign)
+    tr = trace(x0, fc, grad, box.affine[:3, :3], sign, box.wm, surf.phi.astype(np.float64))
     path, coord, stop = tr["path"], tr["coord"], tr["stop"]
     nc, ns = coord.shape
     s = np.round(np.arange(ns) * STEP_MM, 6)
@@ -349,6 +397,10 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
     inwm[valid] = PL.nearest(box.wm, path[valid])
     has = inwm.any(1)
     wm_step = np.where(has, np.argmax(inwm, 1), -1).astype(np.int64)
+    if not np.array_equal(wm_step, tr["entry"]):
+        raise RuntimeError("the tracer's WM event differs from the path's")
+    reason = tr["stop_reason"]
+    reach = np.where(has, (stop - wm_step) * STEP_MM, np.nan)
 
     # monotone, tolerance 0: depth (−τ) or the fraction does not decrease;
     # monotone: up to the WM event (whole column without one); _full_path: every step
@@ -368,13 +420,30 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
     vals[valid, :3] = trilinear([box.echoes[e].astype(np.float64) for e in range(3)], pv).T
     vals[valid, 3:] = trilinear([det[e] for e in range(3)], pv).T
 
+    # raw echoes and depth at fixed path offsets from the WM event
+    k_before = int(round(ENTRY_BEFORE_MM / STEP_MM))
+    k_after = int(round(REACH_MM / STEP_MM))
+    offs = np.arange(-k_before, k_after + 1)
+    rows = np.flatnonzero(has)
+    kk = wm_step[rows][:, None] + offs[None, :]
+    inside = (kk >= 0) & (kk < ns)
+    kc = np.clip(kk, 0, ns - 1)
+    entry_echoes = np.full((nc, len(offs), 3), np.nan)
+    entry_depth = np.full((nc, len(offs)), np.nan)
+    entry_echoes[rows] = np.where(inside[..., None], vals[rows[:, None], kc, :3], np.nan)
+    entry_depth[rows] = np.where(inside, deep[rows[:, None], kc], np.nan)
+
     out: dict[str, Any] = dict(vertex=orig.astype(np.int64), xyz0=xyz0, uv=flat["uv"], s=s,
                                path=path.astype(np.float32), coord=coord.astype(np.float32), stop=stop,
                                wm_step=wm_step, monotone=monotone, coord_backstep=back.astype(np.float32),
                                monotone_full_path=monotone_full,
                                coord_backstep_full_path=back_full.astype(np.float32),
                                start_moved=moved, start_shift_mm=shift.astype(np.float32),
-                               kind=np.array(kind))
+                               kind=np.array(kind), stop_reason=reason, stop_reasons=np.array(STOP_REASONS),
+                               reach_mm=reach.astype(np.float32),
+                               entry_offsets=np.round(offs * STEP_MM, 6),
+                               entry_echoes=entry_echoes.astype(np.float32),
+                               entry_depth=entry_depth.astype(np.float32))
     frac_steps = np.round(np.arange(FRAC_N + 1) / FRAC_N, 9)
     if kind == "tau":
         u = np.round(np.arange(0, DEPTH_TOP + DEPTH_STEP / 2, DEPTH_STEP), 6)
@@ -405,11 +474,14 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
 
     plen = stop * STEP_MM
     reason_len = int((stop == ns - 1).sum())
+    rr = reach[has]
     start = deep[:, 0]
     rec: dict[str, Any] = dict(
         Script=Path(sys.argv[0]).name, Arguments=args, Candidate=cand.name, Box=boxname, Kind=kind,
         Direction=("−∇τ (depth = −τ rises)" if kind == "tau" else "+∇f (the fraction rises inward)"),
-        Settings=dict(step_mm=STEP_MM, path_mm=PATH_MM, integrator="midpoint (RK2)", continuation_vox=CONT_VOX,
+        Settings=dict(step_mm=STEP_MM, path_max_mm=PATH_MAX_MM, reach_mm=REACH_MM,
+                      stops="domain; past the WM event: decrease (tolerance 0), tissue (trilinear φ < 0); "
+                            "reach; cap", integrator="midpoint (RK2)", continuation_vox=CONT_VOX,
                       continuation=("+distance to the surface (continue_outside)" if kind == "tau"
                                     else "nearest value (continue_nearest)"),
                       gradient="central differences per voxel index of the continued field (one-sided where one "
@@ -442,6 +514,10 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
             no_wm_event=int((~has).sum()),
             columns_full_length=reason_len,
             columns_stopped_early=int(nc - reason_len),
+            stop_reasons={k: int((reason == i).sum()) for i, k in enumerate(STOP_REASONS)},
+            stop_reasons_with_wm_event={k: int(((reason == i) & has).sum()) for i, k in enumerate(STOP_REASONS)},
+            reach_past_wm_mm_p1_p5_p50=pct(rr, [1, 5, 50]),
+            reach_past_wm_below_1mm=int((rr < 1.0 - 1e-9).sum()),
             no_start_value=int((~np.isfinite(coord[:, 0])).sum()),
             path_length_p5_p50_p95=pct(plen, [5, 50, 95]),
             start_coordinate_p5_p50_p95=pct(start, [5, 50, 95]),
