@@ -15,10 +15,12 @@ measures.json, measures.md (tables; letters and names), run.json, and
 figures/ named by code letter only.
 
 Readings (literal; stated here, in run.json and in measures.md):
-- Candidates: D0, R1, R2, D1-r1, D1-r3, D2a, D2b, D2c, D2c-fromD1, on the boxes
+- Candidates: D0, R1, R2, D1-r1, D1-r3, D2a, D2b, D2c, D2c-fromD1, then the
+  wider data normal's D1-r3-w12, D2a-w12, D2b-w12, D2c-w12, D2a-wO, on the boxes
   "box" and "large". A missing file is listed, never filled in. Code letters:
   numpy default_rng(20261217) permutes A..Z; the first nine letters go to the
-  candidates in the order above, so a letter does not depend on which
+  candidates in the order above (the first nine keep their letters; the
+  five later ones take letters ten to fourteen), so a letter does not depend on which
   candidates exist.
 - "τ candidates" (the plan's D0, D1, D2): every candidate whose columns have
   kind "tau" (D0, D1-r1, D1-r3, D2a, D2b, D2c, D2c-fromD1). R1 and R2 have kind
@@ -70,6 +72,14 @@ Readings (literal; stated here, in run.json and in measures.md):
   darkest band's minimum (τ: its fraction × the depth at the WM event; R1,
   R2: its fraction); the slope (least squares) and Spearman ρ of the band's
   coordinate against the edge's, over the columns that have both.
+- Angle by distance from the WM-label face (where <box>/orient-wO.npz, the
+  data normal on the tissue of Ω, exists): voxels within 1.3 mm of the patch
+  with φ > 0 and that normal's c ≥ 0.3, binned by
+  patch_tau_lib.wm_face_distance (WM_FACE_BINS; the label only bins). ∇f
+  per voxel index: central differences where both neighbours are finite,
+  one-sided where one is, divided by the voxel size; the angle
+  arccos(|∇f·n̂| / |∇f|) in degrees, its median per bin, with that same
+  reference normal for every candidate.
 - Guards, over the patch's voxels (item-1/<box>/patch.nii.gz): ∇f by
   patch_lib.gradient (the three-point derivative; surface value 0) with the
   domain = the voxels where the field is finite and φ > 0 (for τ files that
@@ -138,6 +148,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import numpy as np
 import scipy.sparse as sp
+from scipy import ndimage as ndi
 from scipy import stats
 from scipy.spatial import cKDTree
 
@@ -146,7 +157,8 @@ import patch_surface_lib as SL
 import patch_tau_lib as TL
 from baillarger.frame import mesh_curvatures
 
-CANDS = ["D0", "R1", "R2", "D1-r1", "D1-r3", "D2a", "D2b", "D2c", "D2c-fromD1"]
+CANDS = ["D0", "R1", "R2", "D1-r1", "D1-r3", "D2a", "D2b", "D2c", "D2c-fromD1",
+         "D1-r3-w12", "D2a-w12", "D2b-w12", "D2c-w12", "D2a-wO"]
 BOXES = ["box", "large"]
 SEED = 20261217
 FRACTIONS = [0.2, 0.4, 0.6, 0.8]
@@ -246,6 +258,17 @@ class BoxCtx:
         self.phi_c = self.surf.phi[self.sl]
         self.pc = self.pijk - self.lo_c  # patch voxels in the crop
         self.g_src, self.g = self._g_d0(item3 / surf_name / name / "D0" / "g_d0.npz")
+        ref = item3 / surf_name / name / "orient-wO.npz"
+        self.ang: dict[str, np.ndarray] | None = None
+        if ref.exists():
+            with np.load(ref) as zr:
+                nr, cr = zr["n"], zr["c"]
+            near = ndi.distance_transform_edt(~self.patch, sampling=self.box.vox) <= 1.3 + 1e-6
+            sel = near & (self.surf.phi > 0) & (cr >= 0.3)
+            ijk = np.argwhere(sel)
+            self.ang = {"ijk": ijk, "n": nr[tuple(ijk.T)].astype(np.float64),
+                        "bin": np.digitize(TL.wm_face_distance(self.box)[sel], TL.WM_FACE_BINS[1:-1]),
+                        "source": np.array(str(ref))}
         on = item3 / name / "orient.npz"
         if on.exists():
             with np.load(on) as zo:
@@ -271,6 +294,37 @@ class BoxCtx:
         gg = np.divide(dmm, nn, out=np.full_like(dmm, np.nan), where=nn > 0)
         g[ok] = gg[ok]
         return "closest points on the surface mesh (computed here)", g
+
+    def angle_by_wm_face(self, f: np.ndarray) -> dict[str, Any] | None:
+        if self.ang is None:
+            return None
+        ijk = self.ang["ijk"]
+        shp = np.array(self.box.shape)
+        g = np.full((len(ijk), 3), np.nan)
+        f0 = f[tuple(ijk.T)].astype(np.float64)
+        for a in range(3):
+            vals = []
+            for dlt in (1, -1):
+                q = ijk.copy()
+                q[:, a] += dlt
+                ok = (q[:, a] >= 0) & (q[:, a] < shp[a])
+                v = np.full(len(ijk), np.nan)
+                v[ok] = f[tuple(q[ok].T)]
+                vals.append(v)
+            fp, fm = vals
+            h = float(self.box.vox[a])
+            c = (fp - fm) / (2 * h)
+            g[:, a] = np.where(np.isfinite(c), c, np.where(np.isfinite(fp), (fp - f0) / h, (f0 - fm) / h))
+        nn = np.linalg.norm(g, axis=1)
+        ok = np.isfinite(g).all(1) & (nn > 0)
+        cosv = np.abs(np.einsum("ij,ij->i", g[ok], self.ang["n"][ok])) / nn[ok]
+        ang = np.degrees(np.arccos(np.clip(cosv, 0, 1)))
+        b = self.ang["bin"][ok]
+        labels = TL.wm_face_bin_labels()
+        return {"Reference": str(self.ang["source"]),
+                "Bins": [{"Bin": labels[i], "n": int((b == i).sum()),
+                          "Median": r(float(np.median(ang[b == i]))) if (b == i).any() else None}
+                         for i in range(len(labels))]}
 
     def grad(self, f: np.ndarray) -> np.ndarray:
         """∇f (n_patch, 3) at the patch voxels, NaN where an axis has none."""
@@ -839,6 +893,8 @@ def main(item1: Path, item2: Path, item3s: Path, surf_name: str, noise_path: Pat
                                       "P90": r(np.percentile(ang, 90)) if use.any() else None}
                 rec["Guards"] = gr
                 if is_tau:
+                    rec["AngleByWMFace"] = ctx.angle_by_wm_face(f)
+                if is_tau:
                     mag = np.linalg.norm(g[gok], axis=1)
                     rec["GradNorm_p5_p50_p95"] = pct(mag, [5, 50, 95])
             if cd.has_cols:
@@ -1019,6 +1075,15 @@ def markdown(M: dict[str, Any], key: dict[str, str]) -> str:
                          _g(d, "DepthOverPathLength", "s3", "n"), d.get("DepthAtWM_p5_p50_p95"),
                          d.get("ColumnsWithDepthWM")] for c, d in nm if "EVDepth" in d]))
         L.append(edge_markdown(nm))
+        rows = [[c, d["Letter"]] + [x["Median"] for x in d["AngleByWMFace"]["Bins"]]
+                for c, d in nm if d.get("AngleByWMFace")]
+        if rows:
+            ref = next(d["AngleByWMFace"] for c, d in nm if d.get("AngleByWMFace"))
+            L.append("### Median angle of ∇τ to n̂ (degrees) by distance from the WM-label face (mm; + inside WM)\n\n"
+                     f"Reference n̂: {ref['Reference']} (data normal on the tissue of Ω), c ≥ 0.3; voxels within "
+                     "1.3 mm of the patch with φ > 0; the label only bins. n per bin: "
+                     f"{[x['n'] for x in ref['Bins']]} (for the first candidate listed).\n")
+            L.append(table(["cand", "letter"] + [x["Bin"] for x in ref["Bins"]], rows))
         L.append("### Noise floor within the box (|difference| at patch voxels, mm or fraction)\n")
         L.append(table(["pair", "n", "p50, p90, p99, max"],
                        [[k, v["n"], v["p50_p90_p99_max"]] for k, v in B["NoiseFloor"].items()]))
