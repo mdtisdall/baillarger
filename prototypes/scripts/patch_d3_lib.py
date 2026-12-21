@@ -172,3 +172,55 @@ def spread(x: np.ndarray) -> dict[str, Any]:
     return dict(n=int(x.size), p5=round(float(p[0]), 4), p25=round(float(p[1]), 4),
                 p50=round(float(p[2]), 4), p75=round(float(p[3]), 4), p95=round(float(p[4]), 4),
                 IQR=round(float(p[3] - p[1]), 4), SD=round(float(np.std(x)), 4))
+
+
+def first_samples(cols: Columns, out: np.ndarray | None = None) -> dict[str, Any]:
+    """Why a column has no valid sample at u = 0, and where its first valid
+    sample is. The start depth is −τ_start at the column's start (u below it
+    has no sample: the unfolded volume is NaN below the start's coordinate)."""
+    coord0 = np.asarray(cols.raw["coord"], np.float64)[:, 0]
+    start_depth = -coord0
+    v0 = cols.valid[:, 0]
+    E0 = cols.echoes[:, 0]
+    reached0 = np.isfinite(cols.xyz[:, 0]).all(-1)
+    fin = np.isfinite(E0)
+    has = cols.valid.any(1)
+    first = np.where(has, np.argmax(cols.valid, 1), -1)
+    first_u = np.where(has, cols.u[np.maximum(first, 0)], np.nan)
+    bad = ~v0
+    rep: dict[str, Any] = dict(
+        ColumnsValidAtU0=int(v0.sum()), ColumnsNotValidAtU0=int(bad.sum()),
+        NotValid_StartDepthAbove0=int((bad & (start_depth > 0)).sum()),
+        NotValid_StartDepthAtOrBelow0=int((bad & (start_depth <= 0)).sum()),
+        NotValid_NotReached=int((bad & ~reached0).sum()),
+        NotValid_EchoNotFinite={f"echo{e + 1}": int((bad & reached0 & ~fin[:, e]).sum()) for e in range(3)},
+        NotValid_StartMoved=int((bad & cols.start_moved).sum()),
+        StartDepth_valid=spread(start_depth[v0]), StartDepth_notvalid=spread(start_depth[bad]),
+        FirstValidU_notvalid_at0=spread(first_u[bad]),
+        FirstValidU_counts={f"{u:.2f}": int((np.isclose(first_u[bad], u)).sum()) for u in cols.u[:6]},
+        ColumnsWithNoValidSample=int((~has).sum()),
+    )
+    if out is not None:
+        rep["NotValid_LeftOut"] = int((bad & out).sum())
+    return rep
+
+
+def roughness(pairs: np.ndarray, r: np.ndarray, tau: np.ndarray, S: np.ndarray, W: np.ndarray,
+              step: float = STEP) -> dict[str, Any]:
+    """By level: |r_w − r_v| over the pairs, |s_vw| at the level (read where v's
+    horizon is, as the fit reads it), and the share of pair samples with
+    weight 0 (no sample there counts as weight 0)."""
+    v, w = pairs[:, 0], pairs[:, 1]
+    q = (tau[None] + r[v]) / step
+    s, ins = FL.interp_last(S.astype(np.float64), q)
+    wt, _ = FL.interp_last(W.astype(np.float64), q)
+    wt = np.where(ins, wt, 0.0)
+    dr = np.abs(r[w] - r[v])
+    out = {}
+    for j, t in enumerate(tau):
+        sj = np.abs(s[:, j][ins[:, j]])
+        out[f"{t:.2f}"] = dict(
+            dR_p50_p90_p99=[round(float(x), 4) for x in np.percentile(dr[:, j], [50, 90, 99])],
+            AbsS_p50_p90_p99=([round(float(x), 4) for x in np.percentile(sj, [50, 90, 99])] if sj.size else None),
+            WeightZeroShare=round(float((wt[:, j] <= 0).mean()), 4))
+    return out

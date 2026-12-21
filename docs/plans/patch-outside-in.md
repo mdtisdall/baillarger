@@ -524,8 +524,12 @@ surface. The WM label enters no term of it.
   the module's rule). The estimator is `flatten.shifts` with its first
   values: derivative scale 0.16, window 0.32, shifts within ± 0.3.
 - A second run takes the shifts from `flatten.dynamic_shifts` (the same
-  scales and bound, strain 0.2) with the same weights. It reaches shifts
-  that the gradient estimator cannot. The two are reported side by side.
+  scales and bound, strain 0.2), with the weights by the same rule, from
+  its own correlation and energy (the energy reference the median over its
+  own valid samples). It reaches shifts that the gradient estimator
+  cannot. The two are reported side by side, with both energy references
+  and the ratio of the weights (dyn / gradient) over the samples valid in
+  both.
 
 **The warp**
 

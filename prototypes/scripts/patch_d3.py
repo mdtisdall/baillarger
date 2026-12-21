@@ -154,7 +154,7 @@ def figure(cols: DL.Columns, z: np.ndarray, tau: np.ndarray, path: Path, title: 
     e3 = np.log(np.where(cols.valid, cols.echoes[..., 2], np.nan))
     after = FL.resample(e3[None], np.full(len(z), cols.valid.shape[1]), z, DL.STEP)[0]
     secs = section_rows(cols.raw)
-    fig, ax = plt.subplots(2, 2, figsize=(13, 9), constrained_layout=True)
+    fig, ax = plt.subplots(2, 3, figsize=(18, 9), constrained_layout=True)
     finite = e3[np.isfinite(e3)]
     lo, hi = np.percentile(finite, [1, 99])
     for row, (name, cc) in enumerate(secs):
@@ -168,12 +168,18 @@ def figure(cols: DL.Columns, z: np.ndarray, tau: np.ndarray, path: Path, title: 
             a.plot(np.arange(len(c)), z[c, j], lw=0.6, color="orange")
         a.set_title(f"before, {name}: log echo 3 against u, horizons every 0.4 (orange)", fontsize=9)
         a.set_ylabel("u = −τ start (a.u.; mm for D0)")
-        b = ax[row, 1]
+        a2 = ax[row, 1]
+        a2.imshow(e3[c].T, aspect="auto", cmap="gray", vmin=lo, vmax=hi,
+                  extent=(-0.5, len(c) - 0.5, cols.u[-1] + DL.STEP / 2, cols.u[0] - DL.STEP / 2))
+        a2.set_ylim(a.get_ylim())
+        a2.set_title(f"before, {name}: log echo 3 against u, nothing drawn", fontsize=9)
+        a2.set_ylabel("u = −τ start (a.u.; mm for D0)")
+        b = ax[row, 2]
         b.imshow(after[c].T, aspect="auto", cmap="gray", vmin=lo, vmax=hi,
                  extent=(-0.5, len(c) - 0.5, tau[-1] + DL.DTAU / 2, tau[0] - DL.DTAU / 2))
         b.set_title(f"after, {name}: log echo 3 at the levels λ", fontsize=9)
         b.set_ylabel("λ = −τ D3 (a.u.)")
-        for q in (a, b):
+        for q in (a, a2, b):
             q.set_xlabel(f"column along the section ({len(c)} columns, grid {0.16} mm)")
         _ = x
     fig.suptitle(title, fontsize=10)
@@ -273,6 +279,13 @@ def main() -> None:
         run.count(LeftOutFillSweeps=sweeps)
     tau = wp.tau
     z = tau[None] + r
+    rv = np.diff(z, axis=1) <= 0
+    no0 = ~cols.valid[:, 0]
+    run.count(FirstSamples=DL.first_samples(cols, out if args.leave_out > 0 else None),
+              Roughness=DL.roughness(pairs, r, tau, S, W),
+              ReversalsFirstInterval=dict(Columns=int(rv[:, 0].sum()),
+                                          OfThemNoValidSampleAtU0=int((rv[:, 0] & no0).sum()),
+                                          OfThemValidAtU0=int((rv[:, 0] & ~no0).sum())))
     run.count(Reversals=DL.reversals(z), R=DL.spread(r[:, 1:]),
               RByLevel={f"{t:.2f}": DL.spread(r[:, j]) for j, t in enumerate(tau) if j % 5 == 0})
     np.savez_compressed(args.out_dir / "shifts.npz", pairs=pairs, shift=ps.shift, weight=ps.weight,
