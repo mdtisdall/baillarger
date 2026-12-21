@@ -1,7 +1,11 @@
 """Work item 3 of docs/plans/patch-outside-in.md: the views and measures for τ
 ("Step 2: τ", "Columns and the unfolded volume", "Views and measures for τ").
 
-    patch_tau_measures.py ITEM1_DIR ITEM2_DIR ITEM3_SURF_DIR SURF_NAME NOISE_JSON
+    patch_tau_measures.py ITEM1_DIR ITEM2_DIR ITEM3_SURF_DIR SURF_NAME NOISE_JSON [EXTRA_CANDS]
+
+EXTRA_CANDS (work item 4): a comma-separated list of further candidates
+(for example D3 fields written back) appended to the list below; they take
+the next code letters in their order (letters fifteen on).
 
 ITEM1_DIR: item-1 (the boxes, <box>/patch.nii.gz). ITEM2_DIR: item-2 (the
 surface SURF_NAME of each box at <box>/<SURF_NAME>). ITEM3_SURF_DIR:
@@ -1211,6 +1215,8 @@ def cost_section(M: dict[str, Any], key: dict[str, str]) -> str:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 6:
+    if len(sys.argv) not in (6, 7):
         sys.exit(__doc__)
+    if len(sys.argv) == 7:
+        CANDS.extend(x for x in sys.argv[6].split(",") if x)
     main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], Path(sys.argv[5]))
