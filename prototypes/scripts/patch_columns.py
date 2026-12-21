@@ -29,8 +29,24 @@ coordinate recorded at each step is the trilinear value of that continued
 field. The WM event is the first step whose nearest voxel has a WM label; the
 column goes on past it.
 
+The start. A column starts at its vertex when the start is valid there: the
+continued field and the direction (its trilinear gradient) are both finite.
+Where they are not (an interpolation corner lies outside the field's domain,
+for example next to a lone convex tissue voxel), the start moves along the
+vertex's normal into the tissue (patch_surface_lib.Surface.normals) in steps
+of STEP_MM, and the column starts at the first valid position. The maximum
+move is the box's voxel diagonal (√3 × the largest voxel size, about 0.28 mm:
+one trilinear cell). A column that has no valid start within it keeps the
+vertex as its start, stops at step 0 and is counted. Each column records
+whether its start moved (start_moved) and by how far (start_shift_mm). The
+coordinate recorded is still the field's value at each sample, so a moved
+start does not begin at depth 0.
+
 Monotone: the coordinate's depth (−τ, or the fraction) must not decrease from
-one step to the next along the valid steps; tolerance 0.
+one step to the next along the valid steps; tolerance 0. Two counts: monotone
+(between the start and the WM event, the WM event's step included; the whole
+column if it has no WM event) and monotone_full_path (every valid step, also
+past the WM event: the count of the first runs).
 
 The unfolded volume: the samples along a column (trilinear echoes, raw and
 with the trend removed: log echo minus orient.local_level over the cortex
@@ -163,6 +179,38 @@ def trace(x0_vox: np.ndarray, fc: np.ndarray, grad: np.ndarray, A: np.ndarray, s
     return dict(path=path, coord=coord, stop=stop, alive_at_end=alive)
 
 
+def start_points(x0_vox: np.ndarray, n_mm: np.ndarray, fc: np.ndarray, grad: np.ndarray,
+                 A: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The valid starts (see the module docstring): (starts in box voxels,
+    the move in mm; 0 where the vertex is valid, NaN where no position within
+    the maximum is)."""
+    Ai = np.linalg.inv(A)
+    vox_mm = np.linalg.norm(A, axis=0)
+    max_mm = float(np.sqrt(3.0) * vox_mm.max())
+    gl = [grad[0], grad[1], grad[2]]
+    n_vox = n_mm @ Ai.T
+
+    def valid(p: np.ndarray) -> np.ndarray:
+        c = trilinear([fc], p)[0]
+        g = trilinear(gl, p).T @ Ai
+        nrm = np.linalg.norm(g, axis=1)
+        return np.isfinite(c) & np.isfinite(g).all(1) & (nrm > 0)
+
+    x = x0_vox.copy()
+    shift = np.full(len(x0_vox), np.nan)
+    ok = valid(x0_vox)
+    shift[ok] = 0.0
+    for k in range(1, int(np.floor(max_mm / STEP_MM + 1e-9)) + 1):
+        todo = np.flatnonzero(np.isnan(shift))
+        if not todo.size:
+            break
+        q = x0_vox[todo] + k * STEP_MM * n_vox[todo]
+        v = valid(q)
+        x[todo[v]] = q[v]
+        shift[todo[v]] = k * STEP_MM
+    return x, shift
+
+
 def first_crossing(c: np.ndarray, vals: np.ndarray, targets: np.ndarray) -> np.ndarray:
     """Per column: vals (nc, ns, E) at the coordinate values targets, at the
     first crossing along the path (c: nc, ns, rising direction; NaN after the
@@ -279,7 +327,8 @@ def pct(x: np.ndarray, q: list[float]) -> list[float] | None:
 
 
 def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, Any], dist: dict[str, Any],
-                  level: np.ndarray, det: np.ndarray, boxname: str, args: list[str]) -> dict[str, Any]:
+                  level: np.ndarray, det: np.ndarray, boxname: str, args: list[str],
+                  normals: np.ndarray) -> dict[str, Any]:
     t0 = time.time()
     kind, f = load_coordinate(cand)
     fc = continued(kind, f, surf)
@@ -287,7 +336,8 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
     sign = -1.0 if kind == "tau" else 1.0
     orig = flat["orig"]
     xyz0 = surf.V_mm[orig]
-    x0 = surf.V_vox[orig]
+    x0, shift = start_points(surf.V_vox[orig], normals[orig], fc, grad, box.affine[:3, :3])
+    moved = np.isfinite(shift) & (shift > 0)
     tr = trace(x0, fc, grad, box.affine[:3, :3], sign)
     path, coord, stop = tr["path"], tr["coord"], tr["stop"]
     nc, ns = coord.shape
@@ -300,11 +350,16 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
     has = inwm.any(1)
     wm_step = np.where(has, np.argmax(inwm, 1), -1).astype(np.int64)
 
-    # monotone, tolerance 0: depth (−τ) or the fraction does not decrease
+    # monotone, tolerance 0: depth (−τ) or the fraction does not decrease;
+    # monotone: up to the WM event (whole column without one); _full_path: every step
     deep = -coord if kind == "tau" else coord
     dd = np.diff(deep, axis=1)
-    back = np.where(np.isfinite(dd), -dd, -np.inf).max(1)
-    back = np.maximum(back, 0.0)
+    neg = np.where(np.isfinite(dd), -dd, -np.inf)
+    back_full = np.maximum(neg.max(1), 0.0)
+    monotone_full = back_full <= 0.0
+    last = np.where(has, wm_step, ns - 1)                  # last step counted
+    upto = np.arange(ns - 1)[None, :] < last[:, None]     # diff k spans steps k, k+1
+    back = np.maximum(np.where(upto, neg, -np.inf).max(1), 0.0)
     monotone = back <= 0.0
 
     # samples along the path
@@ -316,6 +371,9 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
     out: dict[str, Any] = dict(vertex=orig.astype(np.int64), xyz0=xyz0, uv=flat["uv"], s=s,
                                path=path.astype(np.float32), coord=coord.astype(np.float32), stop=stop,
                                wm_step=wm_step, monotone=monotone, coord_backstep=back.astype(np.float32),
+                               monotone_full_path=monotone_full,
+                               coord_backstep_full_path=back_full.astype(np.float32),
+                               start_moved=moved, start_shift_mm=shift.astype(np.float32),
                                kind=np.array(kind))
     frac_steps = np.round(np.arange(FRAC_N + 1) / FRAC_N, 9)
     if kind == "tau":
@@ -356,7 +414,12 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
                       gradient="central differences per voxel index of the continued field (one-sided where one "
                                "neighbour is NaN), trilinear, "
                                "mapped to mm by the affine",
-                      monotone_tolerance=0.0, wm="nearest voxel's label in patch_lib.WM_LABELS",
+                      monotone_tolerance=0.0,
+                      monotone="non_monotone_to_wm: start to the WM event (whole column without one); "
+                               "non_monotone_full_path: every valid step",
+                      start=f"vertex; if the field or its gradient is NaN there, along the inward vertex normal "
+                            f"in steps of {STEP_MM} mm up to the voxel diagonal "
+                            f"({np.sqrt(3) * np.linalg.norm(box.affine[:3, :3], axis=0).max():.4f} mm)", wm="nearest voxel's label in patch_lib.WM_LABELS",
                       unfold=("depth 0..4.5 step 0.04 mm; thickness fraction 0..1 step 1/60" if kind == "tau"
                               else "fraction 0..1 step 1/60"),
                       unfold_rule="first crossing along the path, linear between the bracketing steps; "
@@ -367,8 +430,13 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
         Counts=dict(
             columns=int(nc),
             disc_vertices_unique=int(np.unique(orig).size),
-            non_monotone=int((~monotone).sum()),
-            backstep_p50_p95_max_nonmonotone=pct(back[~monotone], [50, 95, 100]),
+            non_monotone_to_wm=int((~monotone).sum()),
+            backstep_p50_p95_max_nonmonotone_to_wm=pct(back[~monotone], [50, 95, 100]),
+            non_monotone_full_path=int((~monotone_full).sum()),
+            backstep_p50_p95_max_nonmonotone_full_path=pct(back_full[~monotone_full], [50, 95, 100]),
+            starts_moved=int(moved.sum()),
+            start_shift_mm_p50_p90_max_moved=pct(shift[moved], [50, 90, 100]),
+            starts_failed=int((~np.isfinite(shift)).sum()),
             wm_events=int(has.sum()),
             no_wm_event=int((~has).sum()),
             columns_full_length=reason_len,
@@ -420,7 +488,7 @@ def main(argv: list[str]) -> None:
         item3 = c.parent.parent.parent
         level = level_cache(box, item3 / boxname / "level.npz")
         det = O.log_echo(box.echoes.astype(np.float64)) - level
-        run_candidate(c, box, surf, flat, dist, level, det, boxname, argv)
+        run_candidate(c, box, surf, flat, dist, level, det, boxname, argv, s.normals)
         del det
     print(f"total {time.time() - t0:.1f} s", flush=True)
 

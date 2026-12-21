@@ -35,6 +35,12 @@ Readings (literal; stated here, in run.json and in measures.md):
   Depth (τ candidates): bins of 0.08 mm from 0, samples with depth ≤ the
   column's depth at the WM event; columns without an event are left out.
   Given for echoes 1–3, trend removed and raw.
+- Non-monotone columns (columns file): "to WM" (NonMonotoneToWM, the file's
+  monotone: depth decreases between the start and the WM event, the whole
+  column without one) and "full path" (NonMonotoneFullPath, every step, also
+  past the WM event; the count of the first runs). Starts: columns whose start
+  moved inward (start_moved) and columns with no valid start (start_shift_mm
+  NaN).
 - Guards, over the patch's voxels (item-1/<box>/patch.nii.gz): ∇f by
   patch_lib.gradient (the three-point derivative; surface value 0) with the
   domain = the voxels where the field is finite and φ > 0 (for τ files that
@@ -655,8 +661,16 @@ def main(item1: Path, item2: Path, item3s: Path, surf_name: str) -> None:
                 z = cd.z
                 nc = len(z["vertex"])
                 rec["Columns"] = nc
-                rec["NonMonotone"] = {"n": int((~z["monotone"].astype(bool)).sum()),
-                                      "Share": r((~z["monotone"].astype(bool)).mean())}
+                rec["NonMonotoneToWM"] = {"n": int((~z["monotone"].astype(bool)).sum()),
+                                          "Share": r((~z["monotone"].astype(bool)).mean())}
+                if "monotone_full_path" in z:
+                    mf = ~z["monotone_full_path"].astype(bool)
+                    rec["NonMonotoneFullPath"] = {"n": int(mf.sum()), "Share": r(mf.mean())}
+                if "start_moved" in z:
+                    sh = np.asarray(z["start_shift_mm"], np.float64)
+                    mv = z["start_moved"].astype(bool)
+                    rec["Starts"] = {"Moved": int(mv.sum()), "Failed": int((~np.isfinite(sh)).sum()),
+                                     "ShiftMM_p50_p90_max": pct(sh[mv], [50, 90, 100]) if mv.any() else None}
                 rec["ColumnsWithWMEvent"] = int((np.asarray(z["wm_step"]) >= 0).sum())
                 rec["EVFraction"] = ev_fraction(z)
                 band, _, _ = darkest_band(z, ctx.H)
@@ -744,11 +758,17 @@ def markdown(M: dict[str, Any], key: dict[str, str]) -> str:
                  f"(echo 2, echo 3, trend removed, shared by all candidates): {B['ColourLimits']}.\n")
         L.append("### Guards\n\nFold share: ∇τ·ĝ_D0 < 0 (R1, R2: −∇fraction) at patch voxels with a gradient "
                  "and ĝ_D0. Angle: acute angle ∇τ to n̂ where c ≥ 0.7 (degrees).\n")
-        L.append(table(["cand", "letter", "fold share", "fold vox", "n", "non-monotone cols", "share",
+        L.append("Non-monotone columns: \"to WM\" counts depth decreases between the start and the WM event "
+                 "(the whole column without one); \"full path\" counts every step, also past the WM event "
+                 "(the count of the first runs).\n")
+        L.append(table(["cand", "letter", "fold share", "fold vox", "n", "non-monotone to WM", "share to WM",
+                        "non-monotone full path", "share full path", "starts moved", "starts failed",
                         "angle median", "angle p90", "angle n"],
                        [[c, d["Letter"], _g(d, "Guards", "FoldShare"), _g(d, "Guards", "FoldVoxels"),
-                         _g(d, "Guards", "PatchVoxelsWithGradientAndG"), _g(d, "NonMonotone", "n"),
-                         _g(d, "NonMonotone", "Share"), _g(d, "Guards", "AngleToN", "Median"),
+                         _g(d, "Guards", "PatchVoxelsWithGradientAndG"), _g(d, "NonMonotoneToWM", "n"),
+                         _g(d, "NonMonotoneToWM", "Share"), _g(d, "NonMonotoneFullPath", "n"),
+                         _g(d, "NonMonotoneFullPath", "Share"), _g(d, "Starts", "Moved"),
+                         _g(d, "Starts", "Failed"), _g(d, "Guards", "AngleToN", "Median"),
                          _g(d, "Guards", "AngleToN", "P90"), _g(d, "Guards", "AngleToN", "n")] for c, d in nm]))
         for ev, title in (("EVFraction", "fraction, 40 bins"), ("EVDepth", "depth, 0.08 mm bins (τ candidates)")):
             L.append(f"### Explained variance, {title}\n\nEV = 1 − (plain mean of within-bin variances)/variance; "
