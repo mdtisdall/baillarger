@@ -352,3 +352,79 @@ def test_an_edit_that_changes_no_voxel_gives_no_solve() -> None:
     )
     with pytest.raises(ValueError):
         AA.local_solve(ArraySource(sd), ArraySource(a), [[48, 0, 0]], dev)
+
+
+# ------------------------------------------------- unsigned voxels
+
+
+def test_no_unsigned_voxels_is_the_solve_without_them() -> None:
+    """unsigned at its default, None, and all False give the same field, bit for bit,
+    in the same iterations."""
+    mask = ball()
+    dev = backend.device("cpu")
+    a, sa = AA.thin_plate(mask, dev)
+    b, sb = AA.thin_plate(mask, dev, unsigned=None)
+    c, sc = AA.thin_plate(mask, dev, unsigned=np.zeros(mask.shape, bool))
+    assert np.array_equal(a, b) and np.array_equal(a, c)
+    assert sa.iterations == sb.iterations == sc.iterations
+
+
+def slab_with_sheet() -> tuple[
+    npt.NDArray[np.bool_],
+    npt.NDArray[np.float32],
+    npt.NDArray[np.bool_],
+    npt.NDArray[np.bool_],
+]:
+    """A slab x < 8 with a one-voxel sheet of outside voxels at x = 5 in it; the field
+    linear in x whose 0 level set is the slab's face (x = 7.5); the voxels held at it
+    (all but a box at least 2 voxels from the grid's sides); the sheet in that box."""
+    shape = (16, 12, 12)
+    x = np.indices(shape)[0].astype(np.float32)
+    mask = x < 8
+    mask[5] = False
+    lin = (7.5 - x).astype(np.float32)
+    held = np.ones(shape, bool)
+    held[2:12, 2:10, 2:10] = False
+    sheet = np.zeros(shape, bool)
+    sheet[5] = True
+    return mask, lin, held, sheet & ~held
+
+
+def test_an_unsigned_voxel_takes_the_smooth_value() -> None:
+    """The sheet, outside the mask, between inside voxels: signed, it must be <= -eps
+    and the field dips there; unsigned, the field is the linear one, the thin-plate
+    minimiser (zero energy) with the held voxels' values, at +2.5 on the sheet."""
+    mask, lin, held, sheet = slab_with_sheet()
+    dev = backend.device("cpu")
+    sd = AA.signed_distance(mask, AA.BAND + 3.0)
+    assert np.all(np.abs(sd[~held]) <= AA.BAND)  # every free voxel is in the band
+    signed, _ = AA.thin_plate(mask, dev, start=lin, held=held)
+    assert signed[sheet].max() <= -AA.EPS + 1e-6
+    phi, solve = AA.thin_plate(mask, dev, start=lin, held=held, unsigned=sheet)
+    assert solve.converged
+    assert np.abs(phi[sheet] - 2.5).max() < 1e-4
+    assert np.abs(phi - lin).max() < 1e-4
+
+
+def test_the_stop_test_watches_unsigned_voxels() -> None:
+    """The boundary's voxels are held, so nothing next to the boundary is free; the
+    free voxels are unsigned and start 3 below the linear field. The solve runs until
+    they settle on it, not stop at the first window with nothing to watch."""
+    _, lin, _, _ = slab_with_sheet()
+    mask = np.indices(lin.shape)[0] < 8
+    held = np.ones(mask.shape, bool)
+    held[2:5, 2:10, 2:10] = False  # x <= 4: 3 voxels from the face's voxels (x = 7)
+    free = ~held
+    start = np.where(free, lin - 3.0, lin).astype(np.float32)
+    dev = backend.device("cpu")
+    phi, solve = AA.thin_plate(mask, dev, start=start, held=held, unsigned=free)
+    assert solve.converged and solve.iterations > AA.WINDOW + 1
+    assert np.abs(phi - lin)[free].max() < 1e-3
+
+
+def test_unsigned_must_be_on_the_mask_grid() -> None:
+    mask = ball()
+    with pytest.raises(ValueError):
+        AA.thin_plate(
+            mask, backend.device("cpu"), unsigned=np.zeros((N, N, N - 1), bool)
+        )
