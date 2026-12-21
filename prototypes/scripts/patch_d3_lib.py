@@ -253,3 +253,117 @@ def disc_mean(F: np.ndarray, valid: np.ndarray, uv: np.ndarray, rho: float) -> t
         out[f] = np.where(valid, m, 0.0)
         ratio.append(round(float(np.std(out[f][valid]) / np.std(F[f][valid])), 4))
     return out, ratio
+
+
+# ------------------------------------------------- F: smoothness, noise reference
+
+#: the smoothness rows' minimum number of mesh neighbours
+MIN_NEIGHBOURS = 3
+#: the seed of the noise volumes of the noise-only energy reference
+NOISE_SEED = 20261221
+
+
+def laplacian_rows(pairs: np.ndarray, N: int) -> tuple[Any, int]:
+    """(rows, N): for every column v with at least MIN_NEIGHBOURS mesh
+    neighbours among the columns (the pairs), the row e_v − (1/deg) Σ_w e_w.
+    Returns (L, number of rows)."""
+    from scipy.sparse import coo_matrix
+
+    v = np.concatenate([pairs[:, 0], pairs[:, 1]])
+    w = np.concatenate([pairs[:, 1], pairs[:, 0]])
+    deg = np.bincount(v, minlength=N)
+    keep = deg >= MIN_NEIGHBOURS
+    rows_of = -np.ones(N, np.int64)
+    rows_of[keep] = np.arange(int(keep.sum()))
+    m = keep[v]
+    rr = np.concatenate([rows_of[keep], rows_of[v[m]]])
+    cc = np.concatenate([np.flatnonzero(keep), w[m]])
+    vv = np.concatenate([np.ones(int(keep.sum())), -1.0 / deg[v[m]]])
+    L = coo_matrix((vv, (rr, cc)), shape=(int(keep.sum()), N)).tocsr()
+    return L, int(keep.sum())
+
+
+def fit_smooth(pairs: np.ndarray, S: np.ndarray, W: np.ndarray, N: int, mu: float, L: Any,
+               n_outer: int = 4, r0: np.ndarray | None = None, eps: float = 0.2, anchor: float = 10.0,
+               maxiter: int = 3000, rtol: float = 1e-7, log: Any = None
+               ) -> tuple[np.ndarray, np.ndarray, list[dict[str, Any]]]:
+    """A copy of flatten.fit_warp's loop (flattening.fit's call: s_lo = 0, the
+    anchor at level 0, the line preconditioner; the same data rows by
+    flatten.data_rows and the same prior by flatten.prior_matrix) with one
+    more prior block: √μ (r_v − mean of r_w over v's mesh neighbours) = 0 at
+    every level, for the rows of L (laplacian_rows). μ = 0 adds nothing."""
+    from scipy.sparse import identity, kron
+    from scipy.sparse.linalg import cg
+
+    n = S.shape[1]
+    tau_max = DTAU * np.floor((n - 1) * STEP / DTAU + 1e-9)
+    K = int(round(tau_max / DTAU)) + 1
+    tau = np.arange(K, dtype=float) * DTAU
+    r = np.zeros((N, K)) if r0 is None else r0.copy()
+    R = FL.prior_matrix(N, K, eps, anchor, 0)
+    if mu > 0:
+        R = (R + mu * kron((L.T @ L).tocsr(), identity(K, format="csr"), format="csr")).tocsr()
+    info: list[dict[str, Any]] = []
+    for it in range(n_outer):
+        Ad, bd, sw = FL.data_rows(pairs, S, W, r, tau, STEP)
+        M = (Ad.T @ Ad + R).tocsr()
+        rhs = Ad.T @ bd
+        dg = M.diagonal()
+        pre = FL.line_preconditioner(dg.reshape(-1, K), -(eps**2))
+        n_it = [0]
+
+        def cb(_: Any, n_it: list[int] = n_it) -> None:
+            n_it[0] += 1
+
+        x, flag = cg(M, rhs, x0=r.ravel(), rtol=rtol, maxiter=maxiter, M=pre, callback=cb)
+        r = x.reshape(N, K)
+        res = Ad @ x - bd
+        den = float(np.sum(sw**2))
+        rms = float(np.sqrt(np.sum(res**2) / den)) if den > 0 else 0.0
+        sm = float(np.sqrt(np.mean((L @ r) ** 2))) if L.shape[0] else 0.0
+        rel = float(np.linalg.norm(M @ x - rhs) / max(np.linalg.norm(rhs), 1e-300))
+        info.append(dict(outer=it, cg_iters=n_it[0], cg_flag=int(flag), cg_rel_residual=rel,
+                         data_rows=int(sw.size), weighted_rms_mm=rms, smooth_rms=sm))
+        if log:
+            log(f"outer {it}: {sw.size:,} data rows, cg {n_it[0]} (flag {flag}), weighted rms {rms:.4f}, "
+                f"rms of the smoothness residual {sm:.4f}")
+    return tau, r, info
+
+
+def noise_features(cols: Columns, sigma: np.ndarray, sds: list[float], shape: tuple[int, ...],
+                   echoes: tuple[int, ...] = FEATURE_ECHOES, seed: int = NOISE_SEED) -> np.ndarray:
+    """(nf, N, n) noise-only features: three white-noise volumes on the box
+    grid (SD 1, one per echo, seed NOISE_SEED), each sampled at the columns'
+    sample positions (unfold_xyz) by the columns' sampler (trilinear,
+    map_coordinates order 1, no prefilter), scaled as the features are:
+    × the echo's thermal σ / the echo's own value at the sample (the noise of
+    log echo), / the feature's SD. 0 where not valid."""
+    from scipy import ndimage as ndi
+
+    rng = np.random.default_rng(seed)
+    vols = [rng.standard_normal(shape) for _ in range(3)]
+    N, n = cols.valid.shape
+    p = np.nan_to_num(cols.xyz.reshape(-1, 3)).T
+    out = np.zeros((len(echoes), N, n))
+    for i, e in enumerate(echoes):
+        nz = ndi.map_coordinates(vols[e], p, order=1, mode="constant", cval=0.0, prefilter=False).reshape(N, n)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[i] = np.where(cols.valid, nz * sigma[e] / cols.echoes[..., e] / sds[i], 0.0)
+    return out
+
+
+def noise_energy_ref(Fn: np.ndarray, M: np.ndarray, pairs: np.ndarray, S: np.ndarray, chunk: int = 20000
+                     ) -> tuple[float, np.ndarray, np.ndarray]:
+    """The noise-only energy: flatten.shifts on the noise features with n_iter
+    = 0 and s0 = the real shifts S, so the energy is flatten.shifts' own
+    formula read at the real shifts' positions (the same valid samples).
+    Returns (median over the valid samples, energy, valid)."""
+    P, n = S.shape
+    EN = np.zeros((P, n), np.float32)
+    VA = np.zeros((P, n), bool)
+    for a in range(0, P, chunk):
+        p = pairs[a:a + chunk]
+        _, _, en, va = FL.shifts(Fn[:, p[:, 0]], Fn[:, p[:, 1]], M[p[:, 0]], M[p[:, 1]], STEP,
+                                 n_iter=0, s0=np.asarray(S[a:a + chunk], np.float64))
+        EN[a:a + chunk], VA[a:a + chunk] = en, va
+    return float(np.median(EN[VA])), EN, VA

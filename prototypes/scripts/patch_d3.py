@@ -29,6 +29,20 @@ figure d3-<name>-<box>.png.
 - --leave-out F: a random F of the columns (seed LEAVE_OUT_SEED) is in no
   pair. Their r: the mean of their mesh neighbours' r, repeated until every
   left-out column has a value.
+- --mu MU: the fit is patch_d3_lib.fit_smooth (a copy of fit_warp's loop
+  with the smoothness block √μ (r_v − mean of r over v's mesh neighbours) at
+  every level, for the columns with at least 3 neighbours among the columns).
+  Without it, flattening.fit. --mu 0 runs the copy with no added block.
+- --energy-ref median|noise, --noise NOISE_JSON: the weights' energy
+  reference. median: as above. noise: the median of the noise-only energy
+  (patch_d3_lib.noise_features and noise_energy_ref: white noise sampled
+  along the columns, scaled as the features, flatten.shifts' energy read at
+  the real shifts) over its valid samples. With --noise both references are
+  computed and recorded, with the weights by level band under each. In a
+  check (--check) the noise reference is REF's value, not recomputed.
+- --leave-out-in-fit F: a random F of the columns (seed LEAVE_OUT_SEED) is
+  in no pair's data rows (their pairs are not computed); they keep their
+  smoothness and ε rows, so their r comes from the fit itself. No filling.
 - The field: τ_D3 = −λ at each sample (λ from flatten.tau_of), δ = τ_D3 −
   τ_start spread to the voxels (patch_d3_lib.splat), τ_D3 = τ_start + δ where
   a voxel has weight, NaN elsewhere (counted).
@@ -189,6 +203,31 @@ def figure(cols: DL.Columns, z: np.ndarray, tau: np.ndarray, path: Path, title: 
     return path
 
 
+def noise_features_of(cols: DL.Columns, sigma: np.ndarray, sds: list[float], shape: tuple[int, ...]
+                      ) -> np.ndarray:
+    return DL.noise_features(cols, sigma, sds, shape)
+
+
+def weights_by_band(pairs: np.ndarray, M: np.ndarray, u: np.ndarray, Wa: np.ndarray, Wb: np.ndarray
+                    ) -> dict[str, Any]:
+    """The weights at the valid samples of each pair's first column, by band
+    of u: p25 / p50 / p75 and the share of 0, under the two references."""
+    from patch_d3_diag import BANDS
+
+    out: dict[str, Any] = {}
+    mv = M[pairs[:, 0]]
+    for a, b in ((0.0, 0.08),) + BANDS:
+        j = np.flatnonzero((u >= a - 1e-9) & (u < b - 1e-9))
+        m = mv[:, j]
+        rec = {}
+        for nm, W in (("median", Wa), ("noise", Wb)):
+            x = np.asarray(W[:, j], np.float64)[m]
+            rec[nm] = dict(p25_p50_p75=[round(float(q), 4) for q in np.percentile(x, [25, 50, 75])],
+                           ZeroShare=round(float((x <= 0).mean()), 4), n=int(x.size))
+        out[f"{a:g}-{b:g}"] = rec
+    return out
+
+
 def known_warp_r(uv: np.ndarray, u: np.ndarray, u_max: float) -> np.ndarray:
     a = KNOWN_AMP * np.sin(2 * np.pi * uv[:, 0] / (2 * SL.DISC_MM))
     out: np.ndarray = a[:, None] * u[None] / u_max
@@ -207,10 +246,18 @@ def main() -> None:
     ap.add_argument("--rho", type=float, default=0.0,
                     help="disc mean of the features over the columns within rho mm on the flat map (diagnostic)")
     ap.add_argument("--ref", type=Path, default=None)
+    ap.add_argument("--mu", type=float, default=None, help="smoothness weight (patch_d3_lib.fit_smooth)")
+    ap.add_argument("--energy-ref", choices=("median", "noise"), default="median")
+    ap.add_argument("--noise", type=Path, default=None, help="the orient noise file (thermal σ per echo)")
+    ap.add_argument("--leave-out-in-fit", type=float, default=0.0)
     args = ap.parse_args()
     echoes = tuple(int(x) - 1 for x in args.echoes.split(","))
     if any(e not in (0, 1) for e in echoes):
         raise SystemExit("features are echoes 1 and 2 only")
+    if args.energy_ref == "noise" and args.noise is None and not args.check:
+        raise SystemExit("--energy-ref noise needs --noise")
+    if args.leave_out and args.leave_out_in_fit:
+        raise SystemExit("--leave-out and --leave-out-in-fit are exclusive")
     if args.check and args.ref is None:
         raise SystemExit("--check needs --ref")
     name = args.out_dir.name
@@ -219,6 +266,10 @@ def main() -> None:
                     Strain=(0.2 if args.estimator == "dyn" else None), LeaveOut=args.leave_out,
                     LeaveOutSeed=(LEAVE_OUT_SEED if args.leave_out else None), Check=args.check,
                     Ref=(str(args.ref) if args.ref else None), ColumnsSuffix=args.columns_suffix, Rho=args.rho,
+                    Mu=args.mu, EnergyRefKind=args.energy_ref, Noise=(str(args.noise) if args.noise else None),
+                    LeaveOutInFit=args.leave_out_in_fit,
+                    MinNeighbours=(DL.MIN_NEIGHBOURS if args.mu is not None else None),
+                    NoiseSeed=(DL.NOISE_SEED if args.noise else None),
                     Features="log echo / its SD over the valid samples; no trend; nothing set by a label",
                     Pairs="surface mesh edges with both ends columns, each once, smaller vertex index first")
     run = PL.Run(args.out_dir, settings)
@@ -231,6 +282,7 @@ def main() -> None:
     cols = DL.load_columns(args.start_dir, suffix=args.columns_suffix)
     N, n = cols.valid.shape
     F, sds = DL.features(cols.echoes, cols.valid, echoes)
+    F_sds = sds
     M = cols.valid
     pairs_all = DL.pairs_from_mesh(s.F, cols.vertex)
     run.count(Columns=N, Samples=n, ValidShare=round(float(M.mean()), 4), FeatureSD=sds,
@@ -258,15 +310,40 @@ def main() -> None:
 
     out = np.zeros(N, bool)
     pairs = pairs_all
-    if args.leave_out > 0:
+    lo = args.leave_out or args.leave_out_in_fit
+    if lo > 0:
         rng = np.random.default_rng(LEAVE_OUT_SEED)
-        out[rng.choice(N, int(round(args.leave_out * N)), replace=False)] = True
+        out[rng.choice(N, int(round(lo * N)), replace=False)] = True
         pairs = pairs_all[~out[pairs_all].any(1)]
         run.count(LeftOut=int(out.sum()), PairsKept=int(len(pairs)))
 
     t0 = time.time()
-    ps = shifts_of(F, M, pairs, args.estimator)
-    pt = shifts_of(F, M, pairs[:, ::-1].copy(), args.estimator)
+    eref = None
+    if args.noise is not None:
+        from baillarger.orient_noise import read_noise
+
+        sigma = read_noise(args.noise).sigma
+        ps_med = shifts_of(F, M, pairs, args.estimator)
+        Fn = noise_features_of(cols, sigma, F_sds, box.shape)
+        eref_n, EN_n, VA_n = DL.noise_energy_ref(Fn, M, pairs, ps_med.shift)
+        run.count(ThermalSigma=[float(x) for x in sigma], EnergyRefMedian=ps_med.energy_ref,
+                  EnergyRefNoise=eref_n, NoiseEnergy=DL.spread(EN_n[VA_n].astype(np.float64)),
+                  NoiseFeatureSD=[round(float(np.std(Fn[i][M])), 5) for i in range(Fn.shape[0])])
+        ps_noi = FG.pair_shifts(F, M, pairs, DL.STEP, energy_ref=eref_n)
+        run.count(WeightsByBand=weights_by_band(pairs, M, cols.u, ps_med.weight, ps_noi.weight))
+        log(f"energy references: median {ps_med.energy_ref:.6g}, noise {eref_n:.6g}")
+        if args.energy_ref == "noise":
+            eref = eref_n
+    elif args.energy_ref == "noise":
+        with np.load(args.ref / "shifts.npz") as zr_:
+            eref = float(zr_["energy_ref"])
+        run.note(f"noise energy reference taken from REF: {eref:.6g}")
+    if eref is None:
+        ps = shifts_of(F, M, pairs, args.estimator)
+        pt = shifts_of(F, M, pairs[:, ::-1].copy(), args.estimator)
+    else:
+        ps = FG.pair_shifts(F, M, pairs, DL.STEP, energy_ref=eref)
+        pt = FG.pair_shifts(F, M, pairs[:, ::-1].copy(), DL.STEP, energy_ref=eref)
     t_sh = time.time() - t0
     S, W = ps.shift.astype(np.float64), ps.weight.astype(np.float64)
     wpos = W > 0
@@ -278,13 +355,17 @@ def main() -> None:
     log(f"shifts {t_sh:.1f} s; |s_vw + s_wv| p50 {np.median(np.abs(ts)):.4f}")
 
     t0 = time.time()
-    wp = FG.fit(ps, N, 0.0, DL.STEP, precond="line", log=log)
-    run.count(FitSeconds=round(time.time() - t0, 2), FitInfo=wp.info, Levels=len(wp.tau))
-    r = wp.r
+    if args.mu is None:
+        wp = FG.fit(ps, N, 0.0, DL.STEP, precond="line", log=log)
+        r, tau, finfo = wp.r, wp.tau, wp.info
+    else:
+        L, nrows = DL.laplacian_rows(pairs_all, N)
+        tau, r, finfo = DL.fit_smooth(ps.pairs, ps.shift, ps.weight, N, args.mu, L, log=log)
+        run.count(SmoothnessRows=nrows)
+    run.count(FitSeconds=round(time.time() - t0, 2), FitInfo=finfo, Levels=len(tau))
     if args.leave_out > 0:
         r, sweeps = fill_left_out(r, out, pairs_all)
         run.count(LeftOutFillSweeps=sweeps)
-    tau = wp.tau
     z = tau[None] + r
     rv = np.diff(z, axis=1) <= 0
     no0 = ~cols.valid[:, 0]
