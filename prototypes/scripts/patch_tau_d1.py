@@ -3,6 +3,14 @@ time under the data's metric, one pass of anisotropic fast marching from the
 surface (fronts.march with a start time per seed voxel).
 
     patch_tau_d1.py BOX_DIR SURFACE_DIR NOISE OUT_ROOT FIG_DIR
+        [--orient-dilate-mm D | --orient-omega] [--ratios 1,3]
+
+Options: the data normal's mask (patch_tau_lib.data_normal; the cache and the
+candidates' suffix from patch_tau_lib.orient_variant, as in patch_tau_d2.py):
+--orient-dilate-mm D, the cortex label dilated by D (default 0.48);
+--orient-omega, the tissue of Ω (no label). --ratios: the r values to run
+(default 1,3). A variant's candidates are D1-r3-w12 and so on, its figure
+FIG_DIR/D1<suffix>-<box>.png.
 
 - n̂, c: patch_tau_lib.data_normal(box, NOISE), cached in
   item-3/<box>/orient.npz = OUT_ROOT/../../<box>/orient.npz (OUT_ROOT is
@@ -149,14 +157,21 @@ def code_checks(vox: np.ndarray) -> dict[str, Any]:
 
 
 def data_normal_cached(
-    box: PL.PatchBox, noise: Path, cache: Path
+    box: PL.PatchBox,
+    noise: Path,
+    cache: Path,
+    dilate_mm: float = TL.DILATE_MM,
+    mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, str]:
     if cache.exists():
         n, c = TL.data_normal(box, noise, cache=cache)
         return n, c, "read"
-    n, c = TL.data_normal(box, noise, cache=None)
-    dc = ndi.distance_transform_edt(~box.cortex, sampling=box.vox)
-    ctx = dc <= TL.DILATE_MM + 1e-6
+    n, c = TL.data_normal(box, noise, cache=None, dilate_mm=dilate_mm, mask=mask)
+    if mask is None:
+        dc = ndi.distance_transform_edt(~box.cortex, sampling=box.vox)
+        ctx = dc <= dilate_mm + 1e-6
+    else:
+        ctx = mask
     cache.parent.mkdir(parents=True, exist_ok=True)
     tmp = cache.with_name(f"{cache.stem}.tmp-{os.getpid()}.npz")
     np.savez(tmp, n=n, c=c, mask=ctx)
@@ -172,13 +187,26 @@ def data_normal_cached(
 
 
 def main() -> None:
-    box_dir, surf_dir, noise, out_root, fig_dir = (Path(a) for a in sys.argv[1:6])
+    import argparse
+
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for a in ("box_dir", "surface_dir", "noise", "out_root", "fig_dir"):
+        ap.add_argument(a, type=Path)
+    ap.add_argument("--orient-dilate-mm", type=float, default=TL.DILATE_MM)
+    ap.add_argument("--orient-omega", action="store_true")
+    ap.add_argument("--ratios", default=",".join(f"{r:g}" for r in RATIOS))
+    args = ap.parse_args()
+    box_dir, surf_dir, noise, out_root, fig_dir = (
+        args.box_dir, args.surface_dir, args.noise, args.out_root, args.fig_dir)
+    ratios = tuple(float(x) for x in args.ratios.split(","))
+    suffix, cache_name = TL.orient_variant(args.orient_dilate_mm, args.orient_omega)
     box_name = out_root.name
     if box_name != box_dir.name:
         raise SystemExit(
             f"OUT_ROOT's box {box_name!r} is not BOX_DIR's {box_dir.name!r}"
         )
-    cache = out_root.parent.parent / box_name / "orient.npz"
+    cache = (out_root / cache_name if args.orient_omega
+             else out_root.parent.parent / box_name / cache_name)
 
     t_all = time.time()
     box = PL.load_box(box_dir)
@@ -209,7 +237,8 @@ def main() -> None:
     print(f"Ω: {om.n} voxels ({omega_s:.1f} s)", flush=True)
 
     t0 = time.time()
-    n_hat, coh, how = data_normal_cached(box, noise, cache)
+    n_hat, coh, how = data_normal_cached(box, noise, cache, args.orient_dilate_mm,
+                                         om.mask if args.orient_omega else None)
     orient_s = time.time() - t0
     has = np.linalg.norm(n_hat, axis=-1) > 0
     orient_counts = {
@@ -226,8 +255,8 @@ def main() -> None:
     patch = PL.patch_mask(box) & om.mask
     faces = box.face_ok()
     taus: dict[str, np.ndarray] = {}
-    for r in RATIOS:
-        tag = f"D1-r{r:g}"
+    for r in ratios:
+        tag = f"D1-r{r:g}{suffix}"
         rec = PL.Run(
             out_root / tag,
             {
@@ -238,7 +267,9 @@ def main() -> None:
                 "Spacing": vox.tolist(),
                 "OmegaMM": TL.OMEGA_MM,
                 "ClosestOnK": TL.K_FACES,
-                "OrientDilateMM": TL.DILATE_MM,
+                "OrientDilateMM": None if args.orient_omega else args.orient_dilate_mm,
+                "OrientMask": "tissue of Ω (no label)" if args.orient_omega
+                else f"cortex label dilated {args.orient_dilate_mm} mm",
                 "FaceMM": PL.FACE_MM,
             },
         )
@@ -250,7 +281,7 @@ def main() -> None:
         arr, counts = run_d1(om, surf.phi, M, vox)
         del M
         tau = np.where(om.mask & np.isfinite(arr), -arr, np.nan)
-        taus[f"D1 r={r:g}"] = tau
+        taus[f"D1{suffix} r={r:g}"] = tau
         TL.write_field(out_root / tag, TL.TAU, tau, box)
         rec.count(**counts)
         diff = np.abs(arr - d0)
@@ -287,9 +318,9 @@ def main() -> None:
         box,
         taus,
         surf.phi,
-        fig_dir / f"D1-{box_name}.png",
+        fig_dir / f"D1{suffix}-{box_name}.png",
         step=0.25,
-        title=f"D1 on {surf_dir.name}, {box_name}: τ level lines every 0.25 (a.u.), surface cyan",
+        title=f"D1{suffix} on {surf_dir.name}, {box_name}: τ level lines every 0.25 (a.u.), surface cyan",
     )
     print(f"figure {fig}; total {time.time() - t_all:.1f} s", flush=True)
 
