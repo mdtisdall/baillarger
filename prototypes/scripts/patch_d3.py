@@ -33,6 +33,9 @@ figure d3-<name>-<box>.png.
   with the smoothness block √μ (r_v − mean of r over v's mesh neighbours) at
   every level, for the columns with at least 3 neighbours among the columns).
   Without it, flattening.fit. --mu 0 runs the copy with no added block.
+- --precond line|prior (with --mu): CG's preconditioner, fit_warp's line
+  preconditioner or patch_d3_lib.PriorPreconditioner (with the data rows'
+  mean diagonal per level), the system unchanged.
 - --energy-ref median|noise, --noise NOISE_JSON: the weights' energy
   reference. median: as above. noise: the median of the noise-only energy
   (patch_d3_lib.noise_features and noise_energy_ref: white noise sampled
@@ -250,6 +253,8 @@ def main() -> None:
     ap.add_argument("--energy-ref", choices=("median", "noise"), default="median")
     ap.add_argument("--noise", type=Path, default=None, help="the orient noise file (thermal σ per echo)")
     ap.add_argument("--leave-out-in-fit", type=float, default=0.0)
+    ap.add_argument("--precond", choices=("line", "prior"), default="line",
+                    help="with --mu: CG's preconditioner (patch_d3_lib.fit_smooth)")
     args = ap.parse_args()
     echoes = tuple(int(x) - 1 for x in args.echoes.split(","))
     if any(e not in (0, 1) for e in echoes):
@@ -267,7 +272,7 @@ def main() -> None:
                     LeaveOutSeed=(LEAVE_OUT_SEED if args.leave_out else None), Check=args.check,
                     Ref=(str(args.ref) if args.ref else None), ColumnsSuffix=args.columns_suffix, Rho=args.rho,
                     Mu=args.mu, EnergyRefKind=args.energy_ref, Noise=(str(args.noise) if args.noise else None),
-                    LeaveOutInFit=args.leave_out_in_fit,
+                    LeaveOutInFit=args.leave_out_in_fit, FitPrecond=(args.precond if args.mu is not None else "line"),
                     MinNeighbours=(DL.MIN_NEIGHBOURS if args.mu is not None else None),
                     NoiseSeed=(DL.NOISE_SEED if args.noise else None),
                     Features="log echo / its SD over the valid samples; no trend; nothing set by a label",
@@ -360,7 +365,7 @@ def main() -> None:
         r, tau, finfo = wp.r, wp.tau, wp.info
     else:
         L, nrows = DL.laplacian_rows(pairs_all, N)
-        tau, r, finfo = DL.fit_smooth(ps.pairs, ps.shift, ps.weight, N, args.mu, L, log=log)
+        tau, r, finfo = DL.fit_smooth(ps.pairs, ps.shift, ps.weight, N, args.mu, L, log=log, precond=args.precond)
         run.count(SmoothnessRows=nrows)
     run.count(FitSeconds=round(time.time() - t0, 2), FitInfo=finfo, Levels=len(tau))
     if args.leave_out > 0:

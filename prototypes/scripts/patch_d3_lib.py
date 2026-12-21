@@ -285,13 +285,17 @@ def laplacian_rows(pairs: np.ndarray, N: int) -> tuple[Any, int]:
 
 def fit_smooth(pairs: np.ndarray, S: np.ndarray, W: np.ndarray, N: int, mu: float, L: Any,
                n_outer: int = 4, r0: np.ndarray | None = None, eps: float = 0.2, anchor: float = 10.0,
-               maxiter: int = 3000, rtol: float = 1e-7, log: Any = None
-               ) -> tuple[np.ndarray, np.ndarray, list[dict[str, Any]]]:
+               maxiter: int = 3000, rtol: float = 1e-7, log: Any = None, precond: str = "line",
+               data_diag: bool = True) -> tuple[np.ndarray, np.ndarray, list[dict[str, Any]]]:
     """A copy of flatten.fit_warp's loop (flattening.fit's call: s_lo = 0, the
     anchor at level 0, the line preconditioner; the same data rows by
     flatten.data_rows and the same prior by flatten.prior_matrix) with one
     more prior block: √μ (r_v − mean of r_w over v's mesh neighbours) = 0 at
-    every level, for the rows of L (laplacian_rows). μ = 0 adds nothing."""
+    every level, for the rows of L (laplacian_rows). μ = 0 adds nothing.
+    precond: "line" (fit_warp's) or "prior" (PriorPreconditioner, built
+    once per fit at the first outer iteration; data_diag: with the data rows'
+    mean diagonal per level)."""
+    import time as _time
     from scipy.sparse import identity, kron
     from scipy.sparse.linalg import cg
 
@@ -304,18 +308,30 @@ def fit_smooth(pairs: np.ndarray, S: np.ndarray, W: np.ndarray, N: int, mu: floa
     if mu > 0:
         R = (R + mu * kron((L.T @ L).tocsr(), identity(K, format="csr"), format="csr")).tocsr()
     info: list[dict[str, Any]] = []
+    pp = None
     for it in range(n_outer):
         Ad, bd, sw = FL.data_rows(pairs, S, W, r, tau, STEP)
-        M = (Ad.T @ Ad + R).tocsr()
+        AtA = (Ad.T @ Ad).tocsr()
+        M = (AtA + R).tocsr()
         rhs = Ad.T @ bd
         dg = M.diagonal()
-        pre = FL.line_preconditioner(dg.reshape(-1, K), -(eps**2))
+        extra: dict[str, Any] = {}
+        if precond == "line":
+            pre = FL.line_preconditioner(dg.reshape(-1, K), -(eps**2))
+        else:
+            if pp is None:
+                dd = AtA.diagonal().reshape(N, K).mean(0) if data_diag else np.zeros(K)
+                pp = PriorPreconditioner(N, K, eps, anchor, mu, L, dd)
+                extra = dict(factor_seconds=pp.factor_seconds, factor_nnz=pp.factor_nnz)
+            pre = pp.operator()
         n_it = [0]
 
         def cb(_: Any, n_it: list[int] = n_it) -> None:
             n_it[0] += 1
 
+        t0 = _time.time()
         x, flag = cg(M, rhs, x0=r.ravel(), rtol=rtol, maxiter=maxiter, M=pre, callback=cb)
+        extra["solve_seconds"] = round(_time.time() - t0, 3)
         r = x.reshape(N, K)
         res = Ad @ x - bd
         den = float(np.sum(sw**2))
@@ -323,7 +339,7 @@ def fit_smooth(pairs: np.ndarray, S: np.ndarray, W: np.ndarray, N: int, mu: floa
         sm = float(np.sqrt(np.mean((L @ r) ** 2))) if L.shape[0] else 0.0
         rel = float(np.linalg.norm(M @ x - rhs) / max(np.linalg.norm(rhs), 1e-300))
         info.append(dict(outer=it, cg_iters=n_it[0], cg_flag=int(flag), cg_rel_residual=rel,
-                         data_rows=int(sw.size), weighted_rms_mm=rms, smooth_rms=sm))
+                         data_rows=int(sw.size), weighted_rms_mm=rms, smooth_rms=sm, **extra))
         if log:
             log(f"outer {it}: {sw.size:,} data rows, cg {n_it[0]} (flag {flag}), weighted rms {rms:.4f}, "
                 f"rms of the smoothness residual {sm:.4f}")
@@ -367,3 +383,58 @@ def noise_energy_ref(Fn: np.ndarray, M: np.ndarray, pairs: np.ndarray, S: np.nda
                                  n_iter=0, s0=np.asarray(S[a:a + chunk], np.float64))
         EN[a:a + chunk], VA[a:a + chunk] = en, va
     return float(np.median(EN[VA])), EN, VA
+
+
+class PriorPreconditioner:
+    """The inverse of P = I_N ⊗ (T + D) + μ (LᵀL) ⊗ I_K, as a
+    LinearOperator on fit_smooth's unknowns (index v K + j).
+
+    T (K × K): flatten.prior_matrix's block for one column (ε rows along λ
+    and the anchor at level 0); in prior_matrix it is the same for every
+    column (no level is masked). D = diag(d): the data normal matrix's
+    diagonal averaged over the columns, one number per level. T + D is
+    diagonalised once, T + D = Q Σ Qᵀ (dense, K × K); a solve is X ↦ X Q
+    (along λ), then for each mode k the sparse system (σ_k I + μ LᵀL) y =
+    (X Q)[:, k] on the column graph (scipy.sparse.linalg.splu, factored once
+    here), then back by Qᵀ. The data rows' coupling between columns is not
+    in P."""
+
+    def __init__(self, N: int, K: int, eps: float, anchor: float, mu: float, L: Any, d: np.ndarray) -> None:
+        import time as _time
+
+        from scipy.sparse import identity
+        from scipy.sparse.linalg import splu
+
+        T = FL.prior_matrix(1, K, eps, anchor, 0).toarray() + np.diag(d)
+        sig, Q = np.linalg.eigh(T)
+        self.N, self.K, self.Q, self.sig = N, K, Q, sig
+        t0 = _time.time()
+        self.lu: list[Any] = []
+        nnz = 0
+        if mu > 0:
+            G = (L.T @ L).tocsc()
+            I = identity(N, format="csc")
+            for k in range(K):
+                f = splu((sig[k] * I + mu * G).tocsc(), permc_spec="COLAMD")
+                nnz += f.L.nnz + f.U.nnz
+                self.lu.append(f)
+        self.factor_seconds = round(_time.time() - t0, 3)
+        self.factor_nnz = int(nnz)
+        self.sigma_min_max = (float(sig.min()), float(sig.max()))
+
+    def solve(self, b: Any) -> np.ndarray:
+        X = np.asarray(b, np.float64).reshape(self.N, self.K) @ self.Q
+        if self.lu:
+            Y = np.empty_like(X)
+            for k, f in enumerate(self.lu):
+                Y[:, k] = f.solve(X[:, k])
+        else:
+            Y = X / self.sig[None]
+        out: np.ndarray = (Y @ self.Q.T).ravel()
+        return out
+
+    def operator(self) -> Any:
+        from scipy.sparse.linalg import LinearOperator
+
+        n = self.N * self.K
+        return LinearOperator((n, n), matvec=self.solve, dtype=float)

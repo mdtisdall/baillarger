@@ -312,14 +312,15 @@ def main(argv: list[str]) -> None:
         r = np.zeros((N, len(tau)))
         rows = []
         mu = ref_set.get("Mu")
-        run.setting(Mu=mu, FitOfREF=("patch_d3_lib.fit_smooth" if mu is not None else "flattening.fit"))
+        run.setting(Mu=mu, FitPrecond=ref_set.get("FitPrecond", "line"), FitOfREF=("patch_d3_lib.fit_smooth" if mu is not None else "flattening.fit"))
         L = DL.laplacian_rows(pairs, N)[0] if mu is not None else None
         for k in range(OUTER):
             if mu is None:
                 wp = fit(ps, N, r0=r, n_outer=1)
                 r_new, info0 = wp.r, wp.info[0]
             else:
-                _, r_new, inf = DL.fit_smooth(ps.pairs, ps.shift, ps.weight, N, float(mu), L, n_outer=1, r0=r)
+                _, r_new, inf = DL.fit_smooth(ps.pairs, ps.shift, ps.weight, N, float(mu), L, n_outer=1, r0=r,
+                                              precond=ref_set.get("FitPrecond", "line"))
                 info0 = inf[0]
             dr = np.abs(r_new - r)
             info = dict(info0, outer=k, dR_p50_p95_max=[round(float(x), 5) for x in
