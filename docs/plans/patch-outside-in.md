@@ -481,8 +481,9 @@ no image. D1 and D2 use the image's local direction only: a level is made
 parallel to the layering at each voxel, and nothing says that the same
 band has the same τ at two places. D3 says that.
 
-It keeps the columns of a start field and changes only the depth along
-each of them. It does not trace new columns and does not move the
+A pass keeps the columns of its start field and changes only the depth
+along each of them. A round then traces new columns in the pass's result
+and makes the next pass on them ("Rounds" below). D3 does not move the
 surface. The WM label enters no term of it.
 
 **Inputs**
@@ -570,6 +571,84 @@ surface. The WM label enters no term of it.
   they also show whether the field holds together away from the start
   field's columns.
 
+**Rounds: new columns from the result**
+
+- Why. A pass changes only the depth along a column. Where the column
+  itself is not the right line, a pass turns a sideways error into an
+  error of depth. The model's columns are the gradient lines of τ, so
+  when τ's levels follow the layers, its gradient lines cross the layers
+  at right angles. D0's columns are straight lines from the surface;
+  where the layers are not parallel to the surface, as at the bottom of
+  a sulcus where the thickness changes, the gradient lines of a τ that
+  follows the layers bend with depth.
+- What it assumes. That the columns cross the layers at right angles. At
+  0.16 mm the image shows the layers and not the radial fibre bundles,
+  so the image cannot test this directly. What can speak to it is listed
+  under "The direction's checks".
+- A round. τ₀ is the start field. Round k traces the columns in τ₍k−1₎
+  from the same vertices of the disc, with D3's label-free end and u =
+  −τ₍k−1₎; samples them; makes one pass; and writes τ_k back. The
+  written field has values only where the columns' samples reach, so the
+  next round's columns stop where it ends; those stops are counted.
+- Four rounds, from D0 and from D2a-wO. The number is fixed, not run to
+  a tolerance, and no round is chosen as the result by the coordinator.
+- Not assumed to converge. Repeated passes on fixed columns, with no
+  smoothness across the columns, drifted and grew rougher at each pass.
+  The rounds are run only with the form of a pass that the planning
+  session has settled.
+- Reported for each round, over the patch and by band of depth:
+  - the pass's own r (median, 95th percentile), the reversals, the folds
+    and the columns that are not monotone;
+  - the angle between ∇τ_k and ∇τ₍k−1₎ (median, 90th percentile), and as
+    a map at three depths;
+  - the distance between the round's column and the previous round's
+    column from the same vertex, at the coordinates 1, 2, 3 and at the
+    contrast edge (median, 90th percentile, maximum), and as a map;
+  - the scale: |∇τ_k| (median, 5th and 95th percentiles), since each
+    pass names its levels by its own mean;
+  - echo 3's explained variance, and the same on the columns left out of
+    the fit;
+  - the spread of the coordinate at the contrast edge and at the dark
+    band, and band against edge.
+- The two starts are the test. After each round, the fields from D0 and
+  from D2a-wO are compared by measures that do not depend on how a solve
+  names its levels: the angle between their gradients, and the distance
+  between their columns from the same vertex, by band of depth. If the
+  two do not come together, the result depends on the start, and it is
+  not trusted where they differ.
+- The bottom of the sulcus. Every number above is also given for the
+  tenth of the disc's vertices with the strongest surface curvature of
+  the sign that a sulcus bottom has (`frame.mesh_curvatures`, smoothed
+  at 1 mm, as the band measure uses), beside the rest of the disc.
+
+**The direction's checks**
+
+None of these is a term of the fit.
+
+- The arrival at the grey-to-white edge: the angle between the column's
+  tangent at its contrast edge and the normal of the surface through the
+  neighbouring columns' edge points (a plane fitted to those within 0.5
+  mm on the flat map). It says how far the columns are from crossing
+  that edge at right angles; under the assumption above it is the amount
+  of bending that is missing.
+- The angle between the column's tangent and the data normal n̂ (c ≥
+  0.3), by depth, as maps.
+- The spreading of the columns: the area of each mesh triangle carried
+  along its three columns to the coordinates 1, 2 and 3, over its area
+  at the surface, against the surface's curvature. A bundle of columns
+  from the tight side of a bend must spread with depth.
+- Penetrating vessels, the one marker in the image that the fit does not
+  use: first only how many dark tubular structures in the patch run from
+  the surface inward for more than 1 mm. If there are enough, the
+  distance between each one's path and the column from the same surface
+  point, by depth.
+- Marks by the user on vessels or other radial structures at the bottom
+  of the sulcus, if the user makes them.
+- The streaks of the en-face images at depth are compared with the
+  columns' own convergence there (the flat position is the surface's, so
+  converging columns smear the image); they are not read as anatomy
+  unless that comparison leaves something over.
+
 **Checks with a known answer, on the real columns**
 
 - A known warp. Each column's features are resampled at u + r*_v(u),
@@ -635,8 +714,11 @@ nothing. These do not have that fault:
   alignment of the tops, which was the hard part before, is given.
 - Against: the shifts have several minima; the order is not kept by the
   fit; a vessel or another feature that crosses the layers is aligned
-  like a layer; one pass keeps the start field's columns. It is judged
-  only where the columns are judged good (columns before flattening).
+  like a layer; a pass keeps its columns, and the rounds answer that
+  only under the assumption that the columns cross the layers at right
+  angles, which the image at this resolution can test by its vessels
+  alone. It is judged only where the columns are judged good (columns
+  before flattening).
 
 ### Not proposed, with the reason
 
@@ -807,12 +889,17 @@ is merged, the next one is retargeted to `main`.
      and `run.json`; with flags for the two checks.
    - `patch_d3_measures.py`: the fit's own tables and figures. The
      measures of item 3 are run on D3's fields by item 3's scripts.
+   - `patch_d3_rounds.py`: the rounds (trace, sample, pass, write back)
+     and their comparisons between rounds and between the two starts;
+     the direction's checks.
    - `baillarger.flatten` and `baillarger.flattening` are used as they
      are. A change to either is a question to the planning session.
-   - Runs, on S2c, box: the two checks on D0's columns first. Then
-     D3-D0 and D3-D0-dyn; the fits on echo 1 alone and echo 2 alone; the
-     run with a fifth of the columns left out; then the same set from
-     D2a-wO (D2a with the data normal on the tissue of Ω).
+   - Runs, on S2c, box: the two checks on D0's columns first. Then D3-D0
+     and D3-D0-dyn; the fits on echo 1 alone and echo 2 alone; the run
+     with a fifth of the columns left out; then the same set from D2a-wO
+     (D2a with the data normal on the tissue of Ω). Then, when the
+     planning session has settled the form of a pass, four rounds from
+     D0 and four from D2a-wO.
    - Done: those fields with item 3's measures beside D0 and the start
      fields, D3's own tables and figures, and the results file.
 5. What goes into the package, with format specs (BIDS names, sidecars),
@@ -918,3 +1005,8 @@ results through the planning session, and gives decisions through it.
     label's face is not a term of any τ candidate but R1 and R2.
 13. (2026-12-20) Item 4 is started, with D2a-wO (D2a with the data normal
     on the tissue of Ω) as the second start field.
+14. (2026-12-20) D3 runs in rounds: the columns are traced again in each
+    pass's result, since the columns are the gradient lines of τ and may
+    bend with depth where the thickness changes. At 0.16 mm the image
+    does not show the fibre bundles, so the columns' direction rests on
+    the layers and is checked by vessels, the user's marks and geometry.
