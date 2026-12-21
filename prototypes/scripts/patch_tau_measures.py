@@ -480,7 +480,8 @@ def figures(letter: str, z: dict[str, np.ndarray], fig_dir: Path, lim: dict[int,
     f, fdt, _ = frac_profile(z)
     cmap = "RdBu_r"
     # sections
-    sets = [("own", np.asarray(z["u_coord"]), z["unfold_dt"], "depth (mm)" if tau else "fraction")]
+    # τ axes in a.u. for every letter: a unit per candidate would undo the blind letters
+    sets = [("own", np.asarray(z["u_coord"]), z["unfold_dt"], "−τ (a.u.)" if tau else "fraction")]
     if tau:
         sets.append(("fraction", np.asarray(f), fdt, "fraction"))
     fig, axs = plt.subplots(2, 2 * len(sets), figsize=(5 * 2 * len(sets), 8), squeeze=False)
@@ -506,7 +507,7 @@ def figures(letter: str, z: dict[str, np.ndarray], fig_dir: Path, lim: dict[int,
     # maps
     maps = [("fraction", FRACTIONS, np.asarray(f), fdt, "f")]
     if tau:
-        maps.append(("depth", DEPTHS, np.asarray(z["u_coord"]), z["unfold_dt"], "mm"))
+        maps.append(("depth", DEPTHS, np.asarray(z["u_coord"]), z["unfold_dt"], "−τ (a.u.)"))
     for nm, vals, grid, prof, unit in maps:
         fig, axs = plt.subplots(2, len(vals), figsize=(3.6 * len(vals), 7), squeeze=False)
         for vi, v in enumerate(vals):
@@ -530,8 +531,8 @@ def figures(letter: str, z: dict[str, np.ndarray], fig_dir: Path, lim: dict[int,
         fig, p = plt.subplots(figsize=(6, 5))
         im = p.pcolormesh(*mesh_args(z, m), cmap="viridis", vmin=0, vmax=4.5, shading="nearest")
         p.set_aspect("equal")
-        plt.colorbar(im, ax=p, label="depth at the WM event (mm)")
-        p.set_title(f"{letter} ({boxname}): depth at the WM event (white: none)", fontsize=10)
+        plt.colorbar(im, ax=p, label="−τ at the WM event (a.u.)")
+        p.set_title(f"{letter} ({boxname}): −τ at the WM event (white: none)", fontsize=10)
         plt.tight_layout()
         fp = fig_dir / f"{letter}_{boxname}_depth-wm.png"
         plt.savefig(fp, dpi=70)

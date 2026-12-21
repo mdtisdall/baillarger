@@ -276,7 +276,7 @@ def flat_grid(uv: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 # ------------------------------------------------------------------ the figure
 
-def figure(z: dict[str, Any], path: Path, title: str) -> Path:
+def figure(z: dict[str, Any], path: Path, title: str, cand_name: str) -> Path:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -308,7 +308,7 @@ def figure(z: dict[str, Any], path: Path, title: str) -> Path:
                 p.plot(x, dw, ".", color="orange", ms=3, label="WM event")
                 p.legend(loc="lower right", fontsize=7)
             p.set_xlabel(f"flat {name}, mm")
-            p.set_ylabel("depth −τ, mm" if tau else "fraction")
+            p.set_ylabel(TL.tau_axis_label(cand_name) if tau else "fraction")
             p.set_title(f"section along {name}: echo {e + 1}, trend removed", fontsize=10)
             plt.colorbar(im, ax=p, fraction=0.03)
     fig.suptitle(title, fontsize=11)
@@ -400,7 +400,8 @@ def run_candidate(cand: Path, box: PL.PatchBox, surf: TL.Surf, flat: dict[str, A
 
     figdir = cand.parent.parent / "figures"
     figp = figure(out, figdir / f"unfold-{cand.name}-{boxname}.png",
-                  f"{cand.parent.parent.name} / {boxname} / {cand.name}: unfolded sections through the centre")
+                  f"{cand.parent.parent.name} / {boxname} / {cand.name}: unfolded sections through the centre",
+                  cand.name)
 
     plen = stop * STEP_MM
     reason_len = int((stop == ns - 1).sum())
