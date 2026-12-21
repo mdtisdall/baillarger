@@ -18,6 +18,15 @@ weighted Voronoi partition, whose regions can be disconnected: a slow source's
 region is its pure (Apollonius) region plus a tail in its shadow, where the
 faster front would have to go round it.
 
+Each source voxel can also have its own start time (seed_time), added to its
+label's: a source voxel starts at t_l + s(x). Only the initial values change;
+the fronts then move and compete as above. A source voxel that its own label's
+front reaches before its start time is an ordinary voxel of the front: its
+arrival is the earlier time, and its length is not 0. With s(x) the signed
+distance from each source voxel to a surface (in the metric, at unit speed),
+the arrival approximates the distance to that surface rather than to the
+voxel centres.
+
 The scheme (Mirebeau 2014, "Anisotropic fast-marching on cartesian grids
 using lattice basis reduction"; here with Selling's decomposition,
 baillarger.fronts.selling) writes D, in voxel units, as sum_i rho_i e_i e_i^T
@@ -53,9 +62,12 @@ Arc length S: along the characteristic x' = D grad u, the Euclidean length
 grows by |H x'| (H the voxel size), so V . grad S = |H V| with V = D grad u.
 It is discretized on the same stencil as the arrival: with the discrete flow
 V = sum_j rho_j a_j o_j (a_j = u - u_j and o_j the voxel step from upwind
-neighbour j), sum_j rho_j a_j (S - S_j) = |H V|. A label's speed and start time
-leave S unchanged: a start time does not change the differences a_j, and a
-speed c scales every a_j, and so both sides, by 1 / c.
+neighbour j), sum_j rho_j a_j (S - S_j) = |H V|. S is 0 at a source voxel
+that its own start time reaches. A label's speed and start time leave S
+unchanged: a start time does not change the differences a_j, and a speed c
+scales every a_j, and so both sides, by 1 / c. Start times that differ between
+source voxels do change the differences, and so the direction of the paths,
+and S is the length along those paths.
 """
 
 from dataclasses import dataclass
@@ -347,7 +359,7 @@ def _march(
     seeds: Int,
     seed_labels: Int,
     spacing: Float,
-    start: Float,
+    seed_start: Float,
     rhs: Float,
 ) -> tuple[Float, Int, Float, Float, Int, Int]:
     m = nbr.shape[0]
@@ -375,7 +387,7 @@ def _march(
     ws = np.empty(6)
     for n in range(seeds.shape[0]):
         p = seeds[n]
-        t0 = start[seed_labels[n]]
+        t0 = seed_start[n]
         if t0 < t1[p]:
             t1[p] = t0
             l1[p] = seed_labels[n]
@@ -462,6 +474,7 @@ def march(
     spacing: npt.ArrayLike = (1.0, 1.0, 1.0),
     start_time: npt.ArrayLike | None = None,
     speed: npt.ArrayLike | None = None,
+    seed_time: npt.ArrayLike | None = None,
 ) -> Fronts:
     """Fast marching from labelled sources in a 3D domain.
 
@@ -477,6 +490,11 @@ def march(
         finite, may be negative. Default 0 for every label.
     speed: per label, the speed of its front (its arrival grows by the metric
         distance over the speed); positive and finite. Default 1.
+    seed_time: float array (nx, ny, nz), a start time for each source voxel,
+        added to its label's start_time: a source voxel starts at
+        start_time[label] + seed_time[voxel]. Read only at the source voxels,
+        where it must be finite; values elsewhere are ignored (NaN is fine).
+        Default 0 at every source voxel.
     """
     lab = np.asarray(seed_labels)
     if lab.ndim != 3 or not np.issubdtype(lab.dtype, np.integer):
@@ -522,6 +540,18 @@ def march(
     nbr = _stencils(dom, off, ids, cells)
     count, rev = _reverse(nbr)
     seed_cells = np.flatnonzero(lab.ravel() >= 0)
+    seed_lab = lab.ravel()[seed_cells].astype(np.int64)
+    if seed_time is None:
+        offset = np.zeros(seed_cells.size)
+    else:
+        st = np.asarray(seed_time, np.float64)
+        if st.shape != shape:
+            raise ValueError(f"seed_time has shape {st.shape}, seed_labels {shape}")
+        offset = st.ravel()[seed_cells]
+        if not np.all(np.isfinite(offset)):
+            raise ValueError("seed_time must be finite at every source voxel")
+    # adding 0.0 is exact, so the default leaves the start times unchanged
+    seed_start = np.ascontiguousarray(t0[seed_lab] + offset)
     a, lb, ln, s2, l2, od = _march(
         nbr,
         count,
@@ -529,9 +559,9 @@ def march(
         off,
         w,
         ids[seed_cells],
-        lab.ravel()[seed_cells].astype(np.int64),
+        seed_lab,
         h,
-        t0,
+        seed_start,
         rhs,
     )
 

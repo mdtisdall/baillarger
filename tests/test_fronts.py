@@ -589,3 +589,111 @@ def test_weights_with_spacing_and_a_wall() -> None:
     assert f.label[15, 20, 15] == 1
     comp, ncomp = ndi.label(f.label == 1, structure=np.ones((3, 3, 3)))
     assert ncomp == 1
+
+
+# ---------------------------------------------------------------- seed times
+
+
+def random_weighted_case() -> tuple[Float, Int, Float, Float]:
+    """Eight point sources with random start times and speeds (n = 31)."""
+    rng = np.random.default_rng(3)
+    n, k = 31, 8
+    lab = -np.ones((n, n, n), np.int64)
+    for i, p in enumerate(rng.integers(3, n - 3, size=(k, 3))):
+        lab[tuple(p)] = i
+    return rotated_metric(3.0), lab, rng.uniform(-3, 3, k), rng.uniform(0.4, 2.5, k)
+
+
+def test_zero_seed_times_change_nothing() -> None:
+    """seed_time None, all zeros, or zeros at the sources and NaN elsewhere
+    give the same result, bit for bit, as no seed_time."""
+    m, lab, t, c = random_weighted_case()
+    ref = march(m, lab, start_time=t, speed=c)
+    zeros = np.zeros(lab.shape)
+    nan_off = np.where(lab >= 0, 0.0, np.nan)
+    for st in (None, zeros, nan_off):
+        f = march(m, lab, start_time=t, speed=c, seed_time=st)
+        for name in ("arrival", "label", "length", "second_arrival", "order"):
+            assert np.array_equal(getattr(f, name), getattr(ref, name)), name
+
+
+def test_seed_times_move_an_axis_plane_source() -> None:
+    """Sources in the layer z = 0, each starting at its distance to the plane
+    z = -0.3 voxel: the arrival is the distance to that plane, exactly, and the
+    length is still measured from the sources."""
+    n = 21
+    h = np.array([0.16028, 0.16, 0.2])
+    lab = -np.ones((n, n, n), np.int64)
+    lab[:, :, 0] = 0
+    st = np.full((n, n, n), np.nan)
+    st[:, :, 0] = 0.3 * h[2]
+    f = march(np.eye(3), lab, spacing=h, seed_time=st)
+    z = np.arange(n)[None, None, :] * h[2] * np.ones((n, n, n))
+    assert np.allclose(f.arrival, z + 0.3 * h[2], atol=1e-12)
+    assert np.allclose(f.length, z, atol=1e-12)
+
+
+def test_seed_times_move_an_oblique_plane_source() -> None:
+    """Sources are the voxels on the positive side of an oblique plane with a
+    face neighbour on the other side, each starting at its distance to the
+    plane: the arrival is the distance to the plane (without seed times it is
+    off by the sources' offsets, about 0.6 voxel).
+
+    An affine arrival solves the scheme exactly wherever every upwind
+    neighbour is in the domain, so the error comes only from the box faces,
+    where upwind neighbours are missing (measured: up to 0.25 voxel there).
+    The first-order scheme's numerical diffusion carries it inward and damps
+    it: measured, at 3 or more voxels from the faces (and with the foot of the
+    normal as far inside), the median error is 5e-5 voxel and the maximum
+    0.034; at 5 voxels the maximum is 0.009."""
+    n = 31
+    nv = np.array([1.0, 2.0, 0.5]) / np.linalg.norm([1.0, 2.0, 0.5])
+    g = grid(n, (0, 0, 0))
+    d = (g - np.array([8.0, 8.3, 10.0])) @ nv
+    pos = d >= 0
+    neg = np.pad(~pos, 1, mode="edge")
+    touch = ndi.binary_dilation(neg, ndi.generate_binary_structure(3, 1))
+    seed = pos & touch[1:-1, 1:-1, 1:-1]
+    lab = np.where(seed, 0, -1).astype(np.int64)
+    f = march(np.eye(3), lab, seed_time=np.where(seed, d, np.nan))
+    foot = g - d[..., None] * nv
+    keep = (
+        pos
+        & ~seed
+        & np.all((foot >= 3) & (foot <= n - 4), -1)
+        & np.all((g >= 3) & (g <= n - 4), -1)
+    )
+    assert keep.sum() > 5000
+    err = np.abs(f.arrival - d)[keep]
+    assert np.median(err) < 1e-3
+    assert np.max(err) < 0.05
+    plain = march(np.eye(3), lab)
+    assert np.median(np.abs(plain.arrival - d)[keep]) > 0.3
+
+
+def test_seed_time_adds_to_the_label_start_time() -> None:
+    """A source voxel starts at start_time[label] + seed_time[voxel]."""
+    n = 21
+    lab = -np.ones((n, n, n), np.int64)
+    lab[0] = 0
+    lab[n - 1] = 1
+    st = np.where(lab == 0, 0.25, -0.5)
+    f = march(np.eye(3), lab, start_time=[-1.5, 2.0], seed_time=st)
+    x = np.arange(n)[:, None, None] * np.ones((n, n, n))
+    exact = np.minimum(-1.25 + x, 1.5 + (n - 1 - x))
+    assert np.allclose(f.arrival, exact, atol=1e-12)
+    assert np.all(f.label == np.where(-1.25 + x < 1.5 + (n - 1 - x), 0, 1))
+    assert np.all(f.length[lab >= 0] == 0.0)
+
+
+def test_seed_time_input_checks() -> None:
+    lab = point_seed(5)
+    for bad in (np.nan, np.inf, -np.inf):
+        st = np.zeros((5, 5, 5))
+        st[2, 2, 2] = bad
+        with pytest.raises(ValueError, match="seed_time"):
+            march(np.eye(3), lab, seed_time=st)
+    with pytest.raises(ValueError, match="seed_time"):
+        march(np.eye(3), lab, seed_time=np.zeros((5, 5, 4)))
+    with pytest.raises(ValueError, match="seed_time"):
+        march(np.eye(3), lab, seed_time=np.zeros(1))
