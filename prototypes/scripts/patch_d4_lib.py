@@ -537,19 +537,28 @@ def pair_numbers(shift: np.ndarray, weight: np.ndarray, pairs: np.ndarray, j0: n
 
 def solve_delta(pairs: np.ndarray, s: np.ndarray, w: np.ndarray, st: Stencils, g: np.ndarray, fixed: np.ndarray,
                 mu_t: float, mu_n: float, nu: float, prev: np.ndarray | None = None,
-                data: np.ndarray | None = None, gauge: Any = None, gauge_w: float = GAUGE_W) -> tuple[np.ndarray, dict[str, Any]]:
+                data: np.ndarray | None = None, gauge: Any = None, gauge_w: float = GAUGE_W,
+                scale: np.ndarray | None = None) -> tuple[np.ndarray, dict[str, Any]]:
     """One least-squares solve. prev (N,): Δ_prev = the current field − the
     start field (default 0). Returns the increment Δ − Δ_prev (N,). data (P,):
     the pairs that give a data row (default all with w > 0). gauge: G of
     gauge_rows (default no gauge); GᵀG is dense, so it is applied as an
     operator, and the preconditioner is the exact inverse of D + W² GᵀG, D the
     diagonal of the other rows' normal matrix (Woodbury, one small dense
-    system of the number of levels)."""
+    system of the number of levels). scale (P,): g_xy, each data row divided
+    by it, (δ(x) − δ(y) + s) / g_xy with the same weight w (default 1); a pair
+    whose g_xy is not finite and > 0 has no data row. No floor on g_xy."""
     import scipy.sparse as sp
     from scipy.sparse.linalg import LinearOperator, cg
 
     N = len(fixed)
     use = (w > 0) if data is None else (data & (w > 0))
+    noscale = 0
+    if scale is not None:
+        good = np.isfinite(scale) & (scale > 0)
+        noscale = int((use & ~good).sum())
+        use = use & good
+        w = np.where(good, w / np.where(good, scale, 1.0) ** 2, 0.0)
     P = int(use.sum())
     x, y = pairs[use, 0], pairs[use, 1]
     A = sp.csr_matrix((np.concatenate([np.ones(P), -np.ones(P)]), (np.tile(np.arange(P), 2), np.concatenate([x, y]))),
@@ -601,6 +610,9 @@ def solve_delta(pairs: np.ndarray, s: np.ndarray, w: np.ndarray, st: Stencils, g
                 RegularityRms=dict(T=float(np.sqrt(((T1 @ tot) ** 2 + (T2 @ tot) ** 2).mean())),
                                    N=float(np.sqrt(((Nn @ tot) ** 2).mean())),
                                    G=float(np.sqrt(((G1 @ tot) ** 2).mean()))))
+    if scale is not None:
+        info["RowScale"] = dict(p0_p5_p50_p95=[round(float(v), 4) for v in np.percentile(scale[use], (0, 5, 50, 95))],
+                                PairsWithoutScale=noscale)
     if gauge is not None:
         info["GaugeMeanAfter"] = [round(float(v), 7) for v in gauge @ tot]
         info["GaugeMeanAbsMax"] = float(np.abs(gauge @ tot).max())

@@ -3,7 +3,7 @@ and figures (the settling list, per iteration).
 
     patch_d4_measures.py ITEM1 ITEM2 ITEM5 SURF_NAME NOISE_JSON OUT_DIR
         --ref NAME [--ref NAME ...] --run NAME [--run NAME ...]
-        [--d3 NAME] [--maps RUN:K[,K...]] [--workers 6]
+        [--d3 NAME] [--maps RUN:K[,K...][+RUN:K...]] [--workers 8]
 
 ITEM5/SURF_NAME/box/<cand>/ holds each field as a τ candidate of item 3
 (tau.nii.gz, columns/columns.npz by patch_columns.py with its default
@@ -43,8 +43,9 @@ rms of the shifts before it, the CG count and relative residual.
 The direction's checks, by patch_d3_rounds.py's definitions (that script
 needs two rounds per start, so they are computed here): the arrival angle at
 the contrast edge (the column's tangent against the normal of the plane
-fitted to the edge points of the columns within 0.5 mm on the flat map, at
-least 5), and the spreading (each disc triangle's area at u = 1, 2, 3 over
+fitted to the edge points within 1.0 mm of the column's own edge point in 3D,
+at least 5; the rounds rule, columns within 0.5 mm on the flat map, fails
+where columns converge and is kept in the JSON as ArrivalAngleFlat), and the spreading (each disc triangle's area at u = 1, 2, 3 over
 its area at the surface: Spearman ρ with s·H, medians by decile of s·H).
 
 Written to OUT_DIR: d4_measures.json, d4_measures.md, d4-curves.png (the
@@ -102,21 +103,32 @@ def sulcus_columns(ctx: Any, s: Any, f0: RD.Field) -> tuple[np.ndarray, dict[str
     return sul, dict(Columns=int(sul.sum()), SignOfH=float(np.sign(rho)), RhoHConcavity=round(float(rho), 4)), sH
 
 
+ARRIVAL_MM = 1.0
+
+
 def direction_checks(f: RD.Field, tri: np.ndarray, sH: np.ndarray, groups: dict[str, np.ndarray]) -> dict[str, Any]:
     N = len(f.vertex)
     uv = np.asarray(f.z["uv"], np.float64)
-    nb = cKDTree(uv).query_ball_point(uv, 0.5)
     E, T = f.at(f.edge), f.tangent(f.edge)
     okE, okT = np.isfinite(E).all(1), np.isfinite(T).all(1)
-    arr = np.full(N, np.nan)
-    for c in np.flatnonzero(okT):
-        j = np.asarray(nb[c])
-        j = j[okE[j]]
-        if len(j) < 5:
-            continue
-        P = E[j] - E[j].mean(0)
-        nvec = np.linalg.eigh(P.T @ P)[1][:, 0]
-        arr[c] = np.degrees(np.arccos(min(1.0, abs(float(T[c] @ nvec)))))
+    fin = np.flatnonzero(okE)
+    nb3: list[Any] = [np.zeros(0, np.int64)] * N
+    for c, js in zip(fin, cKDTree(E[fin]).query_ball_point(E[fin], ARRIVAL_MM), strict=True):
+        nb3[c] = fin[js]
+
+    def arrival(nb: Any) -> np.ndarray:
+        arr = np.full(N, np.nan)
+        for c in np.flatnonzero(okT & okE):
+            j = np.asarray(nb[c])
+            j = j[okE[j]]
+            if len(j) < 5:
+                continue
+            P = E[j] - E[j].mean(0)
+            nvec = np.linalg.eigh(P.T @ P)[1][:, 0]
+            arr[c] = np.degrees(np.arccos(min(1.0, abs(float(T[c] @ nvec)))))
+        return arr
+
+    arr, flat = arrival(nb3), arrival(cKDTree(uv).query_ball_point(uv, 0.5))
 
     def area(P: np.ndarray) -> np.ndarray:
         out: np.ndarray = 0.5 * np.linalg.norm(np.cross(P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]]), axis=1)
@@ -132,7 +144,8 @@ def direction_checks(f: RD.Field, tri: np.ndarray, sH: np.ndarray, groups: dict[
         med = [round(float(np.median(ratio[ok & (dec == i)])), 4) if (ok & (dec == i)).any() else None for i in range(10)]
         spread[f"u{uq:g}"] = dict(Triangles=int(ok.sum()), MedianByDecileOfSH=med,
                                   SpearmanRhoWithSH=round(float(stats.spearmanr(sHt[ok], ratio[ok])[0]), 4))
-    return dict(ArrivalAngle=RD.by_group(lambda m: RD.pq(arr[m], (50, 90)), groups), Spreading=spread)
+    return dict(ArrivalAngle=RD.by_group(lambda m: RD.pq(arr[m], (50, 90)), groups),
+                ArrivalAngleFlat=RD.by_group(lambda m: RD.pq(flat[m], (50, 90)), groups), Spreading=spread)
 
 
 def ev_bands(z: dict[str, np.ndarray], lim: np.ndarray, echo: int, m: np.ndarray) -> dict[str, Any]:
@@ -240,7 +253,8 @@ def record_key(d: Path, inputs: list[Path]) -> str:
     code: contents of the prototype scripts, path, size and mtime of the rest."""
     h = hashlib.sha256()
     for q in sorted(Path(__file__).resolve().parent.glob("*.py")):
-        h.update(q.read_bytes())
+        # of this file, only what computes a record: not main's tables and figures
+        h.update(q.read_bytes().split(b"\ndef main(")[0] if q.name == Path(__file__).name else q.read_bytes())
     for q in [d / "tau.nii.gz", d / "columns" / "columns.npz", *inputs]:
         st = q.resolve().stat()
         h.update(f"{q.resolve()} {st.st_size} {st.st_mtime_ns}".encode())
@@ -266,8 +280,8 @@ def main() -> None:
     ap.add_argument("--ref", action="append", required=True)
     ap.add_argument("--run", action="append", default=[])
     ap.add_argument("--d3", default=None)
-    ap.add_argument("--maps", default=None)
-    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--maps", action="append", default=[], help="RUN:K[,K...][+RUN:K...], one figure each; repeatable")
+    ap.add_argument("--workers", type=int, default=8)
     a = ap.parse_args()
     root = a.item5 / a.surf_name / "box"
     a.out_dir.mkdir(parents=True, exist_ok=True)
@@ -325,7 +339,7 @@ def main() -> None:
             r_["RmsOnField"] = v
             gm = r_["Groups"]["all"]["GradNorm_p5_p50_p95"][1] if r_.get("Groups") else None
             r_["RmsOverMedianGrad"] = round(v / gm, 5) if v is not None and gm else None
-        res["Runs"][name] = dict(Settings={k: rj["Settings"].get(k) for k in ("MuT", "MuN", "Nu", "Iterations", "Start", "Gauge",
+        res["Runs"][name] = dict(Settings={k: rj["Settings"].get(k) for k in ("MuT", "MuN", "Nu", "Iterations", "Start", "Gauge", "DataRowsIn",
                                                                               "DataPairs", "RegularityOn")},
                                  Ended=rj["Counts"].get("Ended"), Final=rj["Counts"].get("Final"), Iterations=its)
     (a.out_dir / "d4_measures.json").write_text(json.dumps(res, indent=1, default=str))
@@ -345,7 +359,7 @@ def main() -> None:
          "columns, to the contrast edge + 0.5 mm.", ""]
     for name, run in res["Runs"].items():
         st = run["Settings"]
-        L += [f"## {name} (μ_t {st['MuT']:g}, μ_n {st['MuN']:g}, ν {st['Nu']:g}; gauge: {st.get('Gauge')}; data rows: {st.get('DataPairs')}; "
+        L += [f"## {name} (μ_t {st['MuT']:g}, μ_n {st['MuN']:g}, ν {st['Nu']:g}; gauge: {st.get('Gauge')}; data rows in {st.get('DataRowsIn') or 'tau'}: {st.get('DataPairs')}; "
               f"{run['Ended']})", "",
               "| it | rms of shifts before | rms level/between/normal | CG | rel. residual | ǀδǀ p50/p95 all | "
               + " | ".join(f"ǀδǀ {x}" for x in bn) + " | folds all/sulcus | ǀ∇τǀ p5/p50/p95 | not monotone to WM/full | "
@@ -425,7 +439,7 @@ def main() -> None:
             L.append(f"| {name} | {gname} | " + " | ".join(fv(r["Groups"][gname]["EV3"][x]) for x in bn) + " |")
     if res.get("Direction"):
         L += ["", "## The direction's checks", "",
-              "| field | arrival angle at the edge p50/p90: all | sulcus | rest | spreading at u = 1, 2, 3: Spearman ρ with s·H | "
+              "| field | arrival angle at the edge (3D plane, 1.0 mm) p50/p90: all | sulcus | rest | spreading at u = 1, 2, 3: Spearman ρ with s·H | "
               "median area ratio, lowest / highest decile of s·H at u = 2 |", "|---|---|---|---|---|---|"]
         for lab, d_ in res["Direction"].items():
             if not d_:
@@ -485,16 +499,15 @@ def main() -> None:
         fig.savefig(a.out_dir / "d4-curves.png", dpi=70)
         plt.close(fig)
 
-    if a.maps:
-        rname, ks_ = a.maps.split(":")
-        ks = [int(x) for x in ks_.split(",")]
+    for spec in a.maps:
+        parts = [x.split(":") for x in spec.split("+")]
         cols = DL.load_columns(root / a.ref[0], suffix="-u0")
         t0 = TL.read_field(root / a.ref[0], TL.TAU).astype(np.float64)
         gc = np.asarray(cols.raw["grid_col"], np.int64)
         gu, gv = np.asarray(cols.raw["grid_u"]), np.asarray(cols.raw["grid_v"])
         okc = gc >= 0
         ext = (float(gu[0]), float(gu[-1]), float(gv[0]), float(gv[-1]))
-        fields = [(f"{rname} it {k}", root / f"{rname}-it{k}") for k in ks]
+        fields = [(f"{rn} it {k}", root / f"{rn}-it{k}") for rn, ks in parts for k in ks.split(",")]
         if a.d3:
             fields.append((a.d3, root / a.d3))
         fig, axs = plt.subplots(len(fields), len(MAP_DEPTHS), figsize=(5 * len(MAP_DEPTHS), 4.6 * len(fields)), squeeze=False)
@@ -510,7 +523,7 @@ def main() -> None:
                 fig.colorbar(im, ax=axs[i, j], shrink=0.8)
         fig.suptitle(f"flat grid of {a.ref[0]}'s columns; colour range ± {MAP_RANGE}", fontsize=11)
         fig.tight_layout(rect=(0, 0, 1, 0.97))
-        fig.savefig(a.out_dir / f"d4-maps-{rname}.png", dpi=70)
+        fig.savefig(a.out_dir / f"d4-maps-{'+'.join(rn for rn, _ in parts)}.png", dpi=70)
         plt.close(fig)
 
 

@@ -123,13 +123,15 @@ def main() -> None:
     ap.add_argument("--pairs", choices=("all", "no-normal"), default="all",
                     help="no-normal: no data row for a pair whose axis is within 30° of ∇τ at its first voxel")
     ap.add_argument("--gauge", action="store_true", help="D3's gauge in the field: patch_d4_lib.gauge_rows")
+    ap.add_argument("--rows", choices=("tau", "mm"), default="tau",
+                    help="mm: each data row divided by g_xy, the mean of the current ǀ∇τǀ at the pair's two voxels")
     a = ap.parse_args()
     out = a.out_root / a.name
     run = PL.Run(out, dict(Start=str(a.start_dir), D0=str(a.d0_dir), Form="second", MuT=a.mu_t, MuN=a.mu_n, Nu=a.nu,
                            Iterations=a.iterations, RegularityOn="increment" if a.incremental else "tau - tau_start", DomainMm=D4.DOMAIN_MM, LineHalf=D4.LINE_HALF,
                            LineStep=D4.LINE_STEP, CGRtol=D4.CG_RTOL, CGMaxIter=D4.CG_MAXITER,
                            Gauge=(dict(Bin=D4.GAUGE_BIN, W=D4.GAUGE_W) if a.gauge else None),
-                           Estimator="flattening.pair_shifts", DataPairs=("all face pairs with weight > 0" if a.pairs == "all" else
+                           DataRowsIn=a.rows, Estimator="flattening.pair_shifts", DataPairs=("all face pairs with weight > 0" if a.pairs == "all" else
                                       "face pairs with weight > 0 whose axis is more than 30° from ∇τ at the first voxel"),
                            Outside="start field + patch_d3_lib.harmonic_fill of τ − τ_start from the domain through Ω"))
     box = PL.load_box(a.box_dir)
@@ -170,11 +172,13 @@ def main() -> None:
         t0 = time.time()
         s, w, g, dcls, rec = measure(tau)
         prev = np.where(fixed, 0.0, tau[dom] - tstart[dom])
+        gm = np.linalg.norm(g, axis=1)
+        gxy = 0.5 * (gm[pairs[:, 0]] + gm[pairs[:, 1]])
         G, gnodes, gsup = D4.gauge_rows(-tau[dom])
         delta, info = D4.solve_delta(pairs, s, w, st, g, fixed, a.mu_t, a.mu_n, a.nu,
                                      prev=None if a.incremental else prev,
                                      data=(dcls != 2) if a.pairs == "no-normal" else None,
-                                     gauge=G if a.gauge else None)
+                                     gauge=G if a.gauge else None, scale=gxy if a.rows == "mm" else None)
         info.update(LevelNodes=[round(float(v), 2) for v in gnodes], LevelSupport=[round(float(v), 1) for v in gsup],
                     LevelMeanDelta=[round(float(v), 6) for v in G @ (prev + delta)])
         rec = dict(Iteration=k, ShiftsBefore=rec, Solve=info)
