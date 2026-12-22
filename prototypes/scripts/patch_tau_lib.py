@@ -377,7 +377,3 @@ def level_figure(box: PL.PatchBox, taus: dict[str, np.ndarray], phi: np.ndarray,
     plt.savefig(path, dpi=70)
     plt.close()
     return path
-
-
-def L_CENTRE(ax: int) -> int:
-    return int(PL.CENTRE[ax])

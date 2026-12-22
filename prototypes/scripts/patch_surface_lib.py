@@ -217,9 +217,10 @@ COLOURS = {"S0": "cyan", "S1-echo1": "white", "S1-echoes123": "orange", "S2": "l
            "S3c-echoes23": "violet", "S3c-echoes123": "salmon"}
 #: the patch outline's colour in every progress figure
 PATCH_COLOUR = "yellow"
-#: the planes of every progress figure: (axis, grid index); the three through
-#: the centre, then i = 614 (the sulcus open) and i = 598 (past its end)
-VIEW_PLANES = ((0, int(PL.CENTRE[0])), (1, int(PL.CENTRE[1])), (2, int(PL.CENTRE[2])), (0, 614), (0, 598))
+#: the planes of every progress figure: (axis, voxels from the centre along
+#: it); the three through the centre, then two more along i (on the first
+#: patch: the sulcus open, and past its end)
+VIEW_PLANES = ((0, 0), (1, 0), (2, 0), (0, 8), (0, -8))
 #: the figures show the patch's extent plus this margin (mm)
 VIEW_MARGIN_MM = 2.0
 
@@ -256,9 +257,9 @@ def view_planes(box: PL.PatchBox, patch: np.ndarray, offsets_vox: tuple[int, ...
     rows = []
     for off in offsets_vox:
         row = []
-        for ax, g in VIEW_PLANES:
+        for ax, dg in VIEW_PLANES:
             o = [d for d in range(3) if d != ax]
-            s = int(np.clip(g - box.lo[ax] + off, 0, box.shape[ax] - 1))
+            s = int(np.clip(box.centre[ax] + dg + off, 0, box.shape[ax] - 1))
             sl: list = [slice(lo[d], hi[d] + 1) for d in range(3)]
             sl[ax] = s
             X = np.arange(lo[o[0]], hi[o[0]] + 1) + box.lo[o[0]]

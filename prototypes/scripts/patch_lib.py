@@ -30,8 +30,6 @@ from baillarger.labels import CORTEX_LABEL, FILLED_LABELS, OUTSIDE
 
 # ------------------------------------------------------------------ constants
 
-#: the user's centre voxel, in grid voxels
-CENTRE = (606, 214, 596)
 #: the whole hemisphere's grid
 GRID_SHAPE = (700, 384, 1148)
 #: half widths of the boxes, voxels: the box, the larger box, the small box of
@@ -51,7 +49,7 @@ CORTEX = CORTEX_LABEL[HEMI]
 WM_LABELS = FILLED_LABELS[HEMI]
 
 
-def box_bounds(half: int, centre: tuple[int, int, int] = CENTRE,
+def box_bounds(half: int, centre: tuple[int, int, int],
                shape: tuple[int, int, int] = GRID_SHAPE) -> tuple[list[int], list[int]]:
     """[lo, hi) of the box centre +- half, cut at the grid's ends."""
     c = np.asarray(centre)
@@ -69,6 +67,7 @@ class PatchBox:
     root: Path
     crop: C.Crop
     lo: np.ndarray            # the box's lo in grid voxels
+    centre_grid: tuple[int, int, int]  # the patch's centre in grid voxels (patch_crop.py --centre)
     affine: np.ndarray        # box voxel -> scanner mm
     vox: np.ndarray           # voxel size per axis (mm)
     dseg: np.ndarray
@@ -86,7 +85,7 @@ class PatchBox:
     @property
     def centre(self) -> np.ndarray:
         """The centre voxel on the box's grid."""
-        return np.asarray(CENTRE) - self.lo
+        return np.asarray(self.centre_grid) - self.lo
 
     def to_mm(self, ijk: np.ndarray) -> np.ndarray:
         """Box voxel coordinates (..., 3) to scanner mm."""
@@ -116,6 +115,12 @@ def crop_sidecar(root: Path) -> Path:
     return found[0]
 
 
+def crop_centre(root: Path) -> tuple[int, int, int]:
+    """The patch's centre in grid voxels, from patch_crop.py's run.json in root."""
+    i, j, k = json.loads((Path(root) / "run.json").read_text())["Settings"]["Centre"]
+    return int(i), int(j), int(k)
+
+
 def tissue_with_specks(dseg: np.ndarray) -> tuple[np.ndarray, dict[str, int]]:
     """Tissue is every label but 0, and each 6-connected piece of label 0 of
     fewer than SPECK_VOXELS voxels that does not touch a box face."""
@@ -133,8 +138,9 @@ def tissue_with_specks(dseg: np.ndarray) -> tuple[np.ndarray, dict[str, int]]:
     return tissue, {"SpeckPieces": int(small.sum()), "SpeckVoxels": int(speck.sum())}
 
 
-def load_box(root: Path, verify: bool = False) -> PatchBox:
-    """The crop set written by patch_crop.py in root."""
+def load_box(root: Path, verify: bool = False, centre: tuple[int, int, int] | None = None) -> PatchBox:
+    """The crop set written by patch_crop.py in root (centre: only for
+    patch_crop.py itself, whose run.json is not written yet)."""
     c = C.load_crop(crop_sidecar(root), verify=verify)
     dseg = np.asarray(c.dseg)
     tissue, specks = tissue_with_specks(dseg)
@@ -142,6 +148,7 @@ def load_box(root: Path, verify: bool = False) -> PatchBox:
         root=Path(root),
         crop=c,
         lo=np.asarray(c.box.lo),
+        centre_grid=centre or crop_centre(root),
         affine=c.affine,
         vox=C.voxel_size(c.affine),
         dseg=dseg,
