@@ -720,6 +720,138 @@ nothing. These do not have that fault:
   alone. It is judged only where the columns are judged good (columns
   before flattening).
 
+### D4: τ as a field, with contrast compared between places
+
+D4 has the term that D3 has and D1 and D2 do not: the same contrast has
+the same τ at places near each other. Its unknown is the field on the
+grid, not a depth along fixed columns. No column is part of the solve.
+Columns are traced afterwards in the result, to judge it and to draw it.
+
+Why. In D3 the fit along the columns was sound and its correction was a
+smooth function of position: columns with no data rows got the same
+result from their neighbours. What failed was each step between columns
+and field: the first write-back, and every round of trace, fit and
+write-back. One stiffness along a column also had to hold down the noise
+and charge for stretch, from an anchor at the surface, so that moving
+the grey-to-white edge moved the dark band with it. A field has no such
+step and no such chain.
+
+**Inputs**
+
+- The surface S2c and the patch, as for D3. Ω as for D2.
+- The start field τ_start: D0 and D2a-wO, each its own run. D3's result
+  is not a start, so that D4 is judged alone.
+- Features: the log of echoes 1 and 2, each divided by its SD, as in D3.
+  Echo 3 is not a feature.
+- No label enters a term. The solve's domain is the tissue of Ω with
+  τ_start no deeper than 4.4, the range of D3's columns.
+
+**The unknown**
+
+- δ on the voxels of the domain; τ = τ_start + δ. δ = 0 on the voxels
+  that the surface cuts.
+
+**The data term, first form: the image as a function of τ**
+
+- At a voxel x, the local profile f_x(t) is the mean of a feature over
+  the voxels y of the domain within 1 mm of x, by their τ(y), in bins of
+  0.08 with linear weights between bins. It is the feature against τ in
+  x's neighbourhood.
+- The row for x and each feature: f_x'(τ(x)) · δ(x) = I(x) − f_x(τ(x)),
+  with the profiles from the current field (lagged). Its weight is 1
+  over the feature's noise variance, so the row's part of the normal
+  matrix is f'² / σ². Where the profile has no slope the row weighs
+  nothing: a depth with no contrast across the layers is carried by the
+  regularity from the depths above and below it. Nothing is set by hand
+  for that.
+- The neighbourhood is isotropic in space at first. A profile from a
+  neighbourhood that is wider along the levels than across them is not
+  used before the first form is read.
+
+**The data term, second form, only if the first fails its opening
+check**
+
+- D3's shift estimator between two short profiles, each ±0.5 in τ along
+  the current gradient through one of two neighbouring voxels on about
+  the same level. The row: δ(x) − δ(y) = the shift. The same unknown and
+  the same regularity.
+
+**Regularity, on the field**
+
+- Smoothness along the levels: the second differences of δ in the two
+  directions perpendicular to the current ∇τ, weight μ_t.
+- Smoothness across the levels: the second difference of δ along ∇τ,
+  weight μ_n. It is separate from μ_t, so that the field may stretch
+  across the levels where the data says so.
+- A weak pull of |∇τ| to the start field's: the first difference of δ
+  along ∇τ, weight κ. It fixes the scale, as the weak pull to mm does in
+  the model.
+- No folds is checked, not enforced, in the first form.
+- The weights are swept, not chosen: the ratio of μ_n and κ to μ_t
+  decides whether a band comes out at a constant depth or at a constant
+  share of the thickness, and both ends are reported.
+
+**The solve**
+
+- Lagged: the profiles and the directions from the current field; one
+  sparse least-squares solve for δ (CG); the field is updated; repeat.
+  Eight iterations, fixed, each one reported.
+- The patch only. One solve is a few hundred thousand unknowns.
+
+**The opening check, before any solver is written**
+
+- On D0: the raw step of the first form, (I − f_x(τ)) / f_x'(τ) with the
+  weights f'²/σ², per voxel, with no regularity and no solve.
+- Compared with D3's one-pass correction (D3-D0-e0.2-w2 − D0) on the
+  same voxels: maps on the flat grid at the depths 1.2, 2.0 and 2.8, the
+  weighted correlation, and the slope, by depth band.
+- If the raw step has the pattern of D3's correction, the first form
+  goes on. If it is noise, or if it sits one band off, the second form
+  is taken and the first is recorded as failed for its reason.
+
+**Checks**
+
+- Identity: on a field that the solve has already settled, one more
+  iteration changes nothing beyond the solver's tolerance.
+- Settling, the test that D3's rounds failed: per iteration, the size of
+  the step, the folds, |∇τ| (5th, 50th and 95th percentiles), and echo
+  3's explained variance on columns traced in that iteration's field. A
+  field that grows rougher with the iterations, or whose echo 3 falls,
+  has failed; the run is reported to its end and not stopped at its best
+  iteration.
+- The two starts: after each iteration, the angle between the gradients
+  of the fields from D0 and from D2a-wO and the distance between their
+  columns from the same vertex, by depth band.
+- Columns left out do not exist here. In their place: a fifth of the
+  domain's voxels, in blocks of 1 mm on the flat map, get no data rows;
+  echo 3 and the features on those voxels, beside the full fit and the
+  start.
+
+**Measures the solve does not own**
+
+- Item 3's columns and measures on the result, beside D0, D2a-wO and
+  D3's one pass from each start: the spread of the coordinate at the
+  contrast edge and at the dark band (the band also as a share of the
+  thickness), band against edge, echoes 1 and 3 explained by depth, the
+  angle of ∇τ to n̂, folds, columns that are not monotone.
+- The same for the tenth of the vertices at the bottom of the sulcus,
+  with the arrival angle at the contrast edge and the spreading of the
+  columns, as "The direction's checks" defines them.
+- The laminar images in the form the user reads, the same depths and
+  grey range as for D0 and D3.
+
+**Limits**
+
+- For: one unknown and no step between two representations; the
+  regularity acts where it is meant; the data term switches itself off
+  where there is no contrast; the cost on the patch is small.
+- Against: it is not tested. The local profile comes from the field that
+  it corrects, so a start that is one band off can confirm itself; the
+  two starts are the guard. A feature that crosses the layers is pulled
+  to a level, as in D3. Whether a band belongs at a constant depth or at
+  a constant share of the thickness is not answered by the solve. D3's
+  one pass may stay the better result.
+
 ### Not proposed, with the reason
 
 - Tube front growth: 10–13 hours for 1 cm³.
@@ -902,8 +1034,29 @@ is merged, the next one is retargeted to `main`.
      D0 and four from D2a-wO.
    - Done: those fields with item 3's measures beside D0 and the start
      fields, D3's own tables and figures, and the results file.
-5. What goes into the package, with format specs (BIDS names, sidecars),
-   is decided from the results.
+5. **D4**, on one branch from `main` after item 4 is merged (or on item
+   4's branch as its base until then); PR base `main`.
+   - `patch_d4_check.py`: the opening check (the raw step of the first
+     form against D3's one-pass correction).
+   - `patch_d4_lib.py`: the local profiles, the data rows of each form,
+     the regularity's rows from the current directions, the lagged
+     solve.
+   - `patch_d4.py`: one run (start field, form, the weights, the voxels
+     left out) → `tau.nii.gz` per iteration and `run.json`.
+   - `patch_d4_measures.py`: the solve's own tables and figures. The
+     measures of item 3 and the laminar images are made by the scripts
+     that exist.
+   - Runs, on S2c, box: the opening check. Then, with the form that
+     passed it: the sweep of the weights from D0; the settling and
+     identity checks; the same from D2a-wO; the run with voxels left
+     out.
+   - Each chain of runs is kept to minutes per step; no solver-scaling
+     work.
+   - Done: the fields with item 3's measures beside D0, D2a-wO and D3's
+     one pass, D4's own tables and figures, the laminar images, and the
+     results file.
+6. What goes into the package, with format specs (BIDS names, sidecars),
+   is decided from the results of items 4 and 5.
 
 ## How the work is run
 
@@ -1010,3 +1163,8 @@ results through the planning session, and gives decisions through it.
     bend with depth where the thickness changes. At 0.16 mm the image
     does not show the fibre bundles, so the columns' direction rests on
     the layers and is checked by vessels, the user's marks and geometry.
+15. (2026-12-21) D4 is added: τ as a field on the grid with contrast
+    compared between places, columns traced only afterwards. D3's one
+    pass from each start is the reference it is measured against. The
+    work stays on the patch; whole-hemisphere solving is not a concern
+    of this plan now.
