@@ -2,7 +2,8 @@
 
 State: items 1 to 3 are merged. Item 4 (D3) is done and on PR #275; its
 results are in `reports/Column fit on one patch.md`.
-Item 5 (D4) is specified and not started.
+Item 5 (D4) is run from D0 and on PR #276; its results are in
+`reports/Tau as a field on the patch.md`.
 
 ## Goal
 
@@ -1094,8 +1095,8 @@ results through the planning session, and gives decisions through it.
     centre;
   - each D3 fit when it exists: the same two sections of echo 3 before
     and after the warp, with the horizons drawn on the first.
-  - D4: the opening check's maps; the per-iteration curves; the laminar
-    images of the result.
+  - D4: the flat maps of τ − τ_start beside D3's one pass; the
+    per-iteration curves; the laminar images of the result.
   The planning session passes each on to the user in a few lines, with
   anything that looks wrong said first, and starts a viewer on the scratch
   outputs when a surface is worth a look in 3D. The full measures and
@@ -1107,9 +1108,8 @@ results through the planning session, and gives decisions through it.
   (with the path of `results.md`): a message, and go on. Item 3 runs on
   S0 as soon as it exists, and on the chosen surface when the planning
   session names it. After item 3's results: stop.
-- Item 5 (D4) is run by its own session, started by the user, on its own
-  branch; it stops after the opening check and after the first sweep and
-  reports to the planning session.
+- Item 5 (D4) has its own session and its own branch, and reports to the
+  planning session. Any further run of D4 waits for that session's word.
 - **Runs.** Heavy runs go under `scripts/memguard <whole GB>`, one at a
   time, with a cap of about 1.5 × the expected peak. The boxes are small
   (4.5 and 9.3 million voxels), so most runs are not heavy; two small
