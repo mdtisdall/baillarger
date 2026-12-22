@@ -1,9 +1,10 @@
 """Work item 5 of docs/plans/patch-outside-in.md (D4: τ as a field, with
 contrast compared between places): what D4's scripts share.
 
-This file has the parts that the opening check needs (no solver): the
-domain, the features on the grid, the local profiles of the first data form
-and its raw step.
+This file has the parts that the opening checks need (no solver): for the
+first data form the domain, the features on the grid, the local profiles and
+the raw step; for the second form (described at its section below) the
+domain round D0's columns, the gradient-line profiles and the pairs.
 
 - Domain: the voxels where the start field is finite (Ω, inside the
   surface) with 0 ≤ −τ_start ≤ END_DEPTH. No label.
@@ -204,3 +205,165 @@ def raw_step(F: np.ndarray, var: np.ndarray, use: np.ndarray, p: Profiles) -> Ra
     with np.errstate(invalid="ignore", divide="ignore"):
         step = np.where(ok & (w > 0), num / w, np.nan)
     return RawStep(np.where(ok, step_f, np.nan), w_f, num, w, step, ok)
+
+
+# ------------------------------------------------------------------ the second form's parts
+#
+# - Domain (the plan's D4 "Inputs"): the voxels of Ω (τ of D0 finite) whose
+#   centre is within DOMAIN_MM of a sample of D0's columns from the disc
+#   (patch_d3_lib.load_columns: the label-free end, the samples with a
+#   position). The same for both starts. column_domain also gives each
+#   voxel's nearest sample (column, sample index), for the flat map.
+# - Line profiles: for each voxel x, each feature against u = −τ along the
+#   gradient line of the current field through x, on the nodes u = LINE_STEP
+#   j (one axis for all voxels) within LINE_HALF of u(x). A node is reached
+#   from the one before it by a Newton step along ∇τ (trilinear τ and ∇τ,
+#   patch_columns.voxel_gradient on the field continued two voxels outside
+#   the surface), NEWTON times; it is valid if |τ − target| ≤ LINE_TOL
+#   there, the three echoes are finite and positive, and the target is not
+#   outside the surface (u ≥ 0). The image is read wherever the field has a
+#   value (Ω), so a profile runs past the domain's edge and ends at Ω's.
+#   The feature is log(trilinear echo) / SD, the SD over the domain's voxels.
+# - Pairs: the face neighbours with both voxels in the domain, each once,
+#   the voxel with the smaller index along the axis first.
+
+DOMAIN_MM = 0.32
+LINE_HALF = 0.8
+LINE_STEP = 0.04
+LINE_TOL = 0.004
+NEWTON = 3
+
+
+def column_domain(tau_d0: np.ndarray, xyz: np.ndarray, vox: np.ndarray, radius_mm: float = DOMAIN_MM
+                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(mask, col, k): the domain on the grid, and for its voxels (grid C
+    order) the column and sample index of the nearest sample. xyz (N, n, 3)
+    the samples' box voxel coordinates (NaN where there is none)."""
+    from scipy.spatial import cKDTree
+
+    N, n = xyz.shape[:2]
+    has = np.isfinite(xyz).all(-1)
+    P = xyz[has].astype(np.float64) * np.asarray(vox, np.float64)
+    ci, ki = np.nonzero(has)
+    near = np.zeros(tau_d0.shape, bool)
+    r = np.rint(xyz[has]).astype(np.int64)
+    r = np.clip(r, 0, np.asarray(tau_d0.shape) - 1)
+    near[tuple(r.T)] = True
+    from scipy.ndimage import binary_dilation
+
+    cand = binary_dilation(near, iterations=int(np.ceil(radius_mm / float(np.min(vox)))) + 1) & np.isfinite(tau_d0)
+    ijk = np.argwhere(cand)
+    d, j = cKDTree(P).query(ijk * np.asarray(vox, np.float64), distance_upper_bound=radius_mm + 1e-9)
+    ok = np.isfinite(d)
+    mask = np.zeros(tau_d0.shape, bool)
+    mask[tuple(ijk[ok].T)] = True
+    return mask, ci[j[ok]], ki[j[ok]]
+
+
+def face_pairs(dom: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(pairs (P, 2) of the domain's voxel numbers (grid C order), axis (P,))."""
+    idx = -np.ones(dom.shape, np.int64)
+    idx[dom] = np.arange(int(dom.sum()))
+    out, axs = [], []
+    for a in range(3):
+        lo = [slice(None)] * 3
+        hi = [slice(None)] * 3
+        lo[a], hi[a] = slice(None, -1), slice(1, None)
+        i, j = idx[tuple(lo)], idx[tuple(hi)]
+        m = (i >= 0) & (j >= 0)
+        out.append(np.stack([i[m], j[m]], 1))
+        axs.append(np.full(int(m.sum()), a))
+    return np.concatenate(out), np.concatenate(axs)
+
+
+@dataclass
+class Lines:
+    """The gradient-line profiles of the domain's voxels on the common axis."""
+
+    u: np.ndarray        # (n,) the nodes
+    F: np.ndarray        # (nf, N, n) features, 0 where not valid
+    M: np.ndarray        # (N, n) valid
+    E3: np.ndarray       # (N, n) the echo that is not a feature (raw), NaN where not valid
+    extra: np.ndarray    # (ne, N, n) the extra volumes read at the nodes (NaN-aware trilinear), NaN where none
+    j0: np.ndarray       # (N,) the node nearest the voxel's own u
+    u0: np.ndarray       # (N,) the voxel's own u
+    g: np.ndarray        # (N, 3) ∇τ at the voxel (per mm, box-voxel axes)
+    sds: list[float]
+    not_converged: int   # nodes reached but |τ − target| > LINE_TOL
+
+
+def line_profiles(tau_c: np.ndarray, echoes: np.ndarray, dom: np.ndarray, vox: np.ndarray,
+                  extra: list[np.ndarray] | None = None, which: tuple[int, ...] = FEATURE_ECHOES,
+                  half: float = LINE_HALF, step: float = LINE_STEP, u_max: float | None = None) -> Lines:
+    """tau_c: the current field on the grid, continued outside the surface
+    (NaN where it has no value). extra: volumes read along the lines too
+    (NaN where they have no value; a sample needs all 8 corners)."""
+    from scipy import ndimage as ndi
+
+    import patch_columns as PC
+
+    vx = np.asarray(vox, np.float64)
+    grad = PC.voxel_gradient(tau_c)
+    ijk = np.argwhere(dom).astype(np.float64)
+    N = len(ijk)
+    u0 = -tau_c[dom]
+    j0 = np.rint(u0 / step).astype(np.int64)
+    m = int(round(half / step))
+    top = float(np.nanmax(u0)) + half if u_max is None else u_max
+    n = int(np.floor(top / step + 1e-9)) + 1
+    ex = [] if extra is None else [np.asarray(e, np.float64) for e in extra]
+    exm = [np.isfinite(e).astype(np.float64) for e in ex]
+    ex0 = [np.nan_to_num(e) for e in ex]
+    Eraw = np.full((3, N, n), np.nan)
+    X = np.full((len(ex), N, n), np.nan)
+    M = np.zeros((N, n), bool)
+    notconv = 0
+    g0 = PC.trilinear([grad[0], grad[1], grad[2]], ijk).T / vx
+    E = [np.asarray(echoes[e], np.float64) for e in range(3)]
+
+    def to_node(p: np.ndarray, target: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Newton along ∇τ to τ = target; (p, |τ − target|)."""
+        for _ in range(NEWTON):
+            v = PC.trilinear([tau_c, grad[0], grad[1], grad[2]], np.nan_to_num(p))
+            gm = v[1:].T / vx
+            with np.errstate(invalid="ignore", divide="ignore"):
+                p = p + ((target - v[0]) / (gm**2).sum(1))[:, None] * gm / vx
+        t = PC.trilinear([tau_c], np.nan_to_num(p))[0]
+        return p, np.abs(t - target)
+
+    for sgn in (-1, 1):
+        p = ijk.copy()
+        alive = np.ones(N, bool)
+        for k in range(0, m + 1):
+            if sgn == 1 and k == 0:
+                continue
+            j = j0 + sgn * k
+            alive &= (j >= 0) & (j < n)
+            if not alive.any():
+                break
+            pn, err = to_node(p, -(j * step))
+            alive &= np.isfinite(pn).all(1) & np.isfinite(err)
+            conv = alive & (err <= LINE_TOL)
+            notconv += int((alive & ~conv).sum())
+            p = np.where(alive[:, None], pn, p)
+            sel = np.flatnonzero(conv)
+            if sel.size:
+                c = p[sel].T
+                ev = np.stack([ndi.map_coordinates(Ee, c, order=1, mode="constant", cval=np.nan) for Ee in E])
+                good = np.isfinite(ev).all(0) & (ev > 0).all(0)
+                Eraw[:, sel[good], j[sel[good]]] = ev[:, good]
+                M[sel[good], j[sel[good]]] = True
+                for q in range(len(ex)):
+                    w = ndi.map_coordinates(exm[q], c, order=1, mode="constant", cval=0.0)
+                    val = ndi.map_coordinates(ex0[q], c, order=1, mode="constant", cval=0.0)
+                    X[q, sel, j[sel]] = np.where(w > 1 - 1e-9, val, np.nan)
+    Evox = np.asarray(echoes, np.float64)[(slice(None), *np.nonzero(dom))]
+    F = np.zeros((len(which), N, n))
+    sds = []
+    for i, e in enumerate(which):
+        okv = np.isfinite(Evox[e]) & (Evox[e] > 0)
+        sd = float(np.std(np.log(Evox[e][okv])))
+        F[i] = np.where(M, np.log(np.where(M, Eraw[e], 1.0)) / sd, 0.0)
+        sds.append(sd)
+    other = [e for e in range(3) if e not in which]
+    return Lines(np.arange(n) * step, F, M, np.where(M, Eraw[other[0]], np.nan), X, j0, u0, g0, sds, notconv)
