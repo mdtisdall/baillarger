@@ -1,8 +1,8 @@
 # One patch, from the outside in: the outer surface, then τ
 
-State: a plan with the user's decisions, ready for a coordinator session
-to implement. No code of this plan is written. The first patch
-was looked at with scratch scripts (see "What the first look showed").
+State: items 1 to 3 are merged. Item 4 (D3) is on PR #275 with its
+results in hand and its section not yet rewritten to them; item 5 (D4)
+is specified and not started.
 
 ## Goal
 
@@ -476,10 +476,10 @@ belong to the bottom, which is not named.
 
 ### D3: alignment of the profiles in the unfolded volume
 
-D3 is the only candidate that compares contrast between places. D0 uses
-no image. D1 and D2 use the image's local direction only: a level is made
-parallel to the layering at each voxel, and nothing says that the same
-band has the same τ at two places. D3 says that.
+D3 and D4 are the candidates that compare contrast between places. D0
+uses no image. D1 and D2 use the image's local direction only: a level
+is made parallel to the layering at each voxel, and nothing says that
+the same band has the same τ at two places. D3 says that.
 
 A pass keeps the columns of its start field and changes only the depth
 along each of them. A round then traces new columns in the pass's result
@@ -743,8 +743,14 @@ step and no such chain.
   is not a start, so that D4 is judged alone.
 - Features: the log of echoes 1 and 2, each divided by its SD, as in D3.
   Echo 3 is not a feature.
-- No label enters a term. The solve's domain is the tissue of Ω with
-  τ_start no deeper than 4.4, the range of D3's columns.
+- No label enters a term. The solve's domain is the same for both
+  starts: the tissue voxels of Ω within 2 voxels (0.32 mm) of a sample
+  of D0's columns from the patch's disc, those columns traced with D3's
+  label-free end (to 4.4 mm). It is the patch's cortex and about 1 mm of
+  the white matter below it, a few hundred thousand voxels. At the
+  domain's sides and bottom nothing is fixed (zero flux). A profile's
+  neighbourhood is cut by the domain there; the measures are read on the
+  disc, as for every candidate.
 
 **The unknown**
 
@@ -760,10 +766,11 @@ step and no such chain.
 - The row for x and each feature: f_x'(τ(x)) · δ(x) = I(x) − f_x(τ(x)),
   with the profiles from the current field (lagged). Its weight is 1
   over the feature's noise variance, so the row's part of the normal
-  matrix is f'² / σ². Where the profile has no slope the row weighs
-  nothing: a depth with no contrast across the layers is carried by the
-  regularity from the depths above and below it. Nothing is set by hand
-  for that.
+  matrix is f'² / σ². The noise of a feature at a voxel is the echo's
+  thermal σ over the local signal (the log), over the feature's SD.
+  Where the profile has no slope the row weighs nothing: a depth with no
+  contrast across the layers is carried by the regularity from the
+  depths above and below it. Nothing is set by hand for that.
 - The neighbourhood is isotropic in space at first. A profile from a
   neighbourhood that is wider along the levels than across them is not
   used before the first form is read.
@@ -784,10 +791,10 @@ check**
   weight μ_n. It is separate from μ_t, so that the field may stretch
   across the levels where the data says so.
 - A weak pull of |∇τ| to the start field's: the first difference of δ
-  along ∇τ, weight κ. It fixes the scale, as the weak pull to mm does in
+  along ∇τ, weight ν. It fixes the scale, as the weak pull to mm does in
   the model.
 - No folds is checked, not enforced, in the first form.
-- The weights are swept, not chosen: the ratio of μ_n and κ to μ_t
+- The weights are swept, not chosen: the ratio of μ_n and ν to μ_t
   decides whether a band comes out at a constant depth or at a constant
   share of the thickness, and both ends are reported.
 
@@ -796,15 +803,21 @@ check**
 - Lagged: the profiles and the directions from the current field; one
   sparse least-squares solve for δ (CG); the field is updated; repeat.
   Eight iterations, fixed, each one reported.
-- The patch only. One solve is a few hundred thousand unknowns.
+- The patch only. One solve has one unknown per voxel of the domain.
 
 **The opening check, before any solver is written**
 
 - On D0: the raw step of the first form, (I − f_x(τ)) / f_x'(τ) with the
-  weights f'²/σ², per voxel, with no regularity and no solve.
+  weights f'²/σ², per voxel, with no regularity and no solve. The
+  domain's voxel count is reported.
 - Compared with D3's one-pass correction (D3-D0-e0.2-w2 − D0) on the
   same voxels: maps on the flat grid at the depths 1.2, 2.0 and 2.8, the
-  weighted correlation, and the slope, by depth band.
+  weighted correlation, and the slope, by depth band. D3's one pass: ε =
+  0.2 along the column, a smoothness across the columns of weight 10
+  (each column's r against the mean of its mesh neighbours), and the
+  correction written back by a smoothed splat (σ = 1 voxel) continued
+  through Ω by a harmonic fill. In the results it is D3-D0-e0.2-w2, and
+  D3-wO-e0.2-w2 from D2a-wO.
 - If the raw step has the pattern of D3's correction, the first form
   goes on. If it is noise, or if it sits one band off, the second form
   is taken and the first is recorded as failed for its reason.
@@ -837,8 +850,10 @@ check**
 - The same for the tenth of the vertices at the bottom of the sulcus,
   with the arrival angle at the contrast edge and the spreading of the
   columns, as "The direction's checks" defines them.
-- The laminar images in the form the user reads, the same depths and
-  grey range as for D0 and D3.
+- The laminar images in the form the user reads are drawn by
+  `patch_laminar.py`, which item 5 adds to the tracked scripts: the
+  script used for items 3 and 4, unchanged in what it draws. The same
+  depths and grey range as for D0 and D3.
 
 **Limits**
 
@@ -1044,8 +1059,9 @@ is merged, the next one is retargeted to `main`.
    - `patch_d4.py`: one run (start field, form, the weights, the voxels
      left out) → `tau.nii.gz` per iteration and `run.json`.
    - `patch_d4_measures.py`: the solve's own tables and figures. The
-     measures of item 3 and the laminar images are made by the scripts
-     that exist.
+     measures of item 3 are made by the scripts that exist.
+   - `patch_laminar.py`: the laminar images in the form the user reads;
+     the script used for items 3 and 4, unchanged in what it draws.
    - Runs, on S2c, box: the opening check. Then, with the form that
      passed it: the sweep of the weights from D0; the settling and
      identity checks; the same from D2a-wO; the run with voxels left
@@ -1112,6 +1128,8 @@ results through the planning session, and gives decisions through it.
     centre;
   - each D3 fit when it exists: the same two sections of echo 3 before
     and after the warp, with the horizons drawn on the first.
+  - D4: the opening check's maps; the per-iteration curves; the laminar
+    images of the result.
   The planning session passes each on to the user in a few lines, with
   anything that looks wrong said first, and starts a viewer on the scratch
   outputs when a surface is worth a look in 3D. The full measures and
@@ -1123,6 +1141,9 @@ results through the planning session, and gives decisions through it.
   (with the path of `results.md`): a message, and go on. Item 3 runs on
   S0 as soon as it exists, and on the chosen surface when the planning
   session names it. After item 3's results: stop.
+- Item 5 (D4) is run by its own session, started by the user, on its own
+  branch; it stops after the opening check and after the first sweep and
+  reports to the planning session.
 - **Runs.** Heavy runs go under `scripts/memguard <whole GB>`, one at a
   time, with a cap of about 1.5 × the expected peak. The boxes are small
   (4.5 and 9.3 million voxels), so most runs are not heavy; two small
