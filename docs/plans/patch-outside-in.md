@@ -747,10 +747,10 @@ step and no such chain.
   starts: the tissue voxels of Ω within 2 voxels (0.32 mm) of a sample
   of D0's columns from the patch's disc, those columns traced with D3's
   label-free end (to 4.4 mm). It is the patch's cortex and about 1 mm of
-  the white matter below it, a few hundred thousand voxels. At the
-  domain's sides and bottom nothing is fixed (zero flux). A profile's
-  neighbourhood is cut by the domain there; the measures are read on the
-  disc, as for every candidate.
+  the white matter below it, about 150,000 voxels. At the domain's sides
+  and bottom nothing is fixed (zero flux). A profile's neighbourhood is
+  cut by the domain there; the measures are read on the disc, as for
+  every candidate.
 
 **The unknown**
 
@@ -853,7 +853,10 @@ check**
 - The laminar images in the form the user reads are drawn by
   `patch_laminar.py`, which item 5 adds to the tracked scripts: the
   script used for items 3 and 4, unchanged in what it draws. The same
-  depths and grey range as for D0 and D3.
+  depths and the same grey rule as for D0 and D3 (each en-face image by
+  its own percentiles, each candidate's sections by that candidate's
+  percentiles); the six-panel section figure has one grey range for all
+  its panels.
 
 **Limits**
 
