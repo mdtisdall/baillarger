@@ -27,7 +27,7 @@ import patch_lib as PL
 BOX, OUT = Path(sys.argv[1]), Path(sys.argv[2])
 OUT.mkdir(parents=True, exist_ok=True)
 B = PL.load_box(BOX)
-C = np.asarray(PL.CENTRE)
+C = np.asarray(B.centre_grid)
 lo = B.lo
 c = B.centre
 vox = B.vox
