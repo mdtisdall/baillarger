@@ -4,7 +4,7 @@ State: items 1 to 5 are merged. Item 4's results (D3) are in
 `reports/Column fit on one patch.md`, and item 5's (D4, run from D0) in
 `reports/Tau as a field on the patch.md`. Item 6 (the second patch) is
 run and merged; its tables are in the item's `results.md` and not yet in
-a report. Item 7 (measures without columns, and the layers tracked as
+a report. Item 7 (measures without columns, and the image's gradient
 surfaces) is specified and not started.
 
 ## Goal
@@ -949,13 +949,15 @@ so that the views can be shown with the candidates not named.
   (operations and memory per voxel, and what a block needs from its
   neighbours).
 
-### Measures without columns, and the layers as tracked surfaces
+### Measures without columns, and the gradient surfaces
 
 On the second patch the columns from the outer surface run together
 under the crown (a bundle keeps 2 to 6 % of its area at 3 mm), so every
 measure that samples along them counts the same tissue many times, and
 the band and the edge are found along paths that the field under test
-made. Two things take the columns out. Neither is a τ candidate, and
+made. The cortex also has several contrast bands in many places, so no
+measure may rest on one named band. Two things take the columns and the
+named band out. Neither is a τ candidate, and
 neither changes one.
 
 **Measures per voxel.** The voxels are the tissue of Ω in the patch from
@@ -974,48 +976,53 @@ counted once.
   radius.
 - Run on D0, D2a-wO and the two D3 fields of both patches as they are.
 
-**Horizons.** The dark band and the contrast edge are each tracked
-through the volume as a surface, from a seed, with no τ and no column.
-A horizon is a set of points, at most one per voxel, each with a normal,
-a confidence and the order in which it was reached.
+**Gradient surfaces.** Every place where the image changes across the
+layers is found automatically and linked into pieces of surface. No
+layer is named, no seed is given, and no τ, column or label is used.
+The outer face of the tissue and the change to white matter come out as
+pieces like any other.
 
-- Features: the log of echoes 1 and 2, each divided by its SD, as in D3.
-  Echo 3 is not used, so it stays a check.
-- A point's profile is the features sampled along the data normal n̂ at
-  the point, over ± 0.6 mm in steps of half a voxel.
-- The seed: on the line along n̂ through the patch's centre, the interior
-  minimum of the detrended profile (the band) and the steepest step
-  toward the WM (the edge). The user may give another seed.
-- Growth, best first: from an accepted point, candidates are one voxel
-  away along four directions in the plane across its n̂. A candidate's
-  profile is compared with the mean profile of the accepted points within
-  0.5 mm by the shift estimator of D3 (`flatten.shifts`), and the
-  candidate moves along its n̂ by the shift, by one voxel at most. Its
-  confidence is the estimator's correlation at that shift. The candidate
-  with the highest confidence in the queue is accepted next, so weak
-  places are reached last and from several sides.
-- Nothing is refused for low confidence: growth ends at the tissue's
-  boundary, and 1 mm beyond the patch. A point keeps its confidence, and
-  the views show it.
-- The tracker's own error, the mis-tie: when a candidate falls in a voxel
-  that already holds a point, the distance along n̂ between the two is
-  recorded and the first point stays. Mis-ties above one voxel are
-  listed with their places, for the user.
-- Its checks: the horizon from echo 1 alone against the one from echo 2
-  alone (the distance between them is the noise floor); the horizon from
-  a second seed 3 mm from the first; echo 3's mean profile across the
-  horizon, aligned on the horizon's points.
+- Features: the log of echoes 1 and 2, each divided by its SD, as in D3,
+  smoothed at σ = 1 voxel by normalised convolution over the tissue of
+  Ω. Echo 3 is not used, so it stays a check.
+- The step across the layers: g, the derivative of the smoothed feature
+  along the data normal n̂ (the three-point derivative of the
+  conventions), per echo and summed.
+- A point: a voxel where |g| is a maximum along n̂ against its two
+  neighbours at ± 1 voxel along n̂. Its place along n̂ is refined by the
+  parabola through the three values. A point carries its place, n̂, its
+  sign (brighter or darker inward, with inward from D0's gradient, which
+  only names the two signs), and its strength: |g| over the noise of g,
+  with the noise from the difference of the two echoes' g after each is
+  scaled to the other.
+- Pieces: two points in voxels that touch (26 neighbours) are linked when
+  they have the same sign and each lies within one voxel of the other's
+  tangent plane. A piece is a connected set of linked points. Nothing is
+  refused for low strength: every point and piece is kept with its
+  strength and area, and the views and tables are ordered by them.
+- Checks of the surfaces themselves:
+  - between echoes: for the points from echo 1 alone and from echo 2
+    alone, the share of each piece's points with a point of the same
+    sign from the other echo within one voxel along n̂, and the distance
+    to it. This is the noise floor;
+  - echo 3's mean profile across each large piece, aligned on its points;
+  - where two pieces of the same sign end within 2 voxels of each other
+    with an offset along n̂: counted and mapped. These are places where a
+    band ends, splits, or the linking failed; the user's eye says which.
 
-**What the horizons measure.**
+**What the pieces measure.** A field whose levels follow the layers is
+constant on every piece.
 
-- For each field: τ on each horizon (SD and IQR over its points, and a
-  map), and the angle between ∇τ and the horizon's own normal (of a plane
-  through its points within 0.5 mm). These need no column.
-- The distance from the outer surface to the band, from the band to the
-  edge, and their ratio, as maps on the band's points. A loss of the
-  upper layers shows as the first being short where the second is not.
+- For each field and each piece: the SD of τ over the piece's points
+  after the piece's own mean is removed, and the angle between ∇τ and
+  the piece's normal (of a plane through its points within 0.5 mm).
+  Summed over the pieces with weights of area × strength, by depth, and
+  as maps. Neither needs a column or says which layer a piece is.
+- The same with the outer face's pieces and the white-matter pieces left
+  out (by their strength and sign, listed), so that the layers inside the
+  cortex are judged alone.
 
-Not part of this: a τ that is fitted to the horizons. That is decided
+Not part of this: a τ that is fitted to the pieces. That is decided
 after the user has seen them.
 
 ## Work items
@@ -1151,24 +1158,24 @@ is merged, the next one is retargeted to `main`.
      both being shallow in the same place.
    - Results: `results.md` in the item's scratch directory, with the
      first patch's values beside the second's in every table.
-7. **Measures without columns, and the horizons**, on one branch from
+7. **Measures without columns, and the gradient surfaces**, on one branch from
    `main`; PR base `main`.
    - `patch_voxel_measures.py`: the measures per voxel, for a list of
      fields.
-   - `patch_horizon_lib.py` and `patch_horizon.py`: the tracker and one
-     run (which layer, the seed, which echoes) → the points with their
-     normals, confidences, order and mis-ties, and a run record.
-   - `patch_horizon_measures.py`: the checks of the horizons, τ on the
-     horizons for a list of fields, and the distance maps.
-   - Code check of the tracker: on a crop of the real patch, a start
-     from the far side of the disc reaches the first seed's voxel within
-     the noise floor. No phantom.
-   - Runs: both patches; the band and the edge; D0, D2a-wO and the two
-     D3 fields. No new field is made.
-   - Views for the user, sent as each exists: each horizon over echo 1
-     and echo 3 in the three planes through the centre and 2.5 mm to
-     each side, coloured by confidence, with the mis-ties marked; the
-     ball measure's maps; the distance maps.
+   - `patch_gradsurf_lib.py` and `patch_gradsurf.py`: the points and
+     the pieces for one run (which echoes, σ) → the points with their
+     normals, signs, strengths and piece numbers, and a run record.
+   - `patch_gradsurf_measures.py`: the checks of the surfaces, and τ on
+     the pieces for a list of fields.
+   - Code check, on the real patch: the outer face of the tissue comes
+     out as pieces that lie within a voxel of S2c. No phantom.
+   - Runs: both patches; D0, D2a-wO and the two D3 fields. No new field
+     is made.
+   - Views for the user, sent as each exists: the points over echo 1 and
+     echo 3 in the three planes through the centre and 2.5 mm to each
+     side, coloured by sign, with strength as the line's weight; the
+     largest pieces in 3D; the ball measure's maps; the map of each
+     field's spread on the pieces.
    - Results: `results.md` in the item's scratch directory, both patches
      side by side.
 8. What goes into the package, with format specs (BIDS names, sidecars),
@@ -1247,7 +1254,7 @@ results through the planning session, and gives decisions through it.
   It sends the views of work item 6 as each exists, and stops after the
   results.
 - Item 7 is the coordinator's, under the same rules. The measures per
-  voxel run first, on the fields that exist; the horizons follow. It
+  voxel run first, on the fields that exist; the gradient surfaces follow. It
   stops after the results.
 - **Runs.** Heavy runs go under `scripts/memguard <whole GB>`, one at a
   time, with a cap of about 1.5 × the expected peak. The boxes are small
@@ -1305,8 +1312,9 @@ results through the planning session, and gives decisions through it.
     noise floor from single echoes on both patches. Its outer face is
     slightly abraded; no rule is added for that.
 17. (2026-12-22) After the second patch: the fields are measured per
-    voxel, without columns, and the dark band and the contrast edge are
-    tracked through the volume as surfaces from seeds, as a target that
-    depends on no τ and that the user can see and correct. A τ fitted to
-    those surfaces with the data normal, in one solve, is the step after,
-    and is not started before the user has seen the surfaces.
+    voxel, without columns, and the image's gradients across the layers
+    are found automatically and linked into surfaces, with no named
+    layer and no seed, because the cortex has several contrast bands in
+    many places. The surfaces are a target that depends on no τ and that
+    the user can see. A τ fitted to them is not started before the user
+    has seen them.
