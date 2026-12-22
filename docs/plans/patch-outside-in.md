@@ -4,8 +4,8 @@ State: items 1 to 5 are merged. Item 4's results (D3) are in
 `reports/Column fit on one patch.md`, and item 5's (D4, run from D0) in
 `reports/Tau as a field on the patch.md`. Item 6 (the second patch) is
 run and merged; its tables are in the item's `results.md` and not yet in
-a report. Item 7 (measures without columns, and the image's gradient
-surfaces) is specified and not started.
+a report. Item 7 (D5, whole profiles matched over a range of distances,
+and the measures per voxel) is specified and not started.
 
 ## Goal
 
@@ -497,7 +497,7 @@ belong to the bottom, which is not named.
 
 ### D3: alignment of the profiles in the unfolded volume
 
-D3 and D4 are the candidates that compare contrast between places. D0
+D3, D4 and D5 are the candidates that compare contrast between places. D0
 uses no image. D1 and D2 use the image's local direction only: a level
 is made parallel to the layering at each voxel, and nothing says that
 the same band has the same τ at two places. D3 says that.
@@ -860,6 +860,106 @@ between columns and field. A field has no such step.
   depth or at a constant share of the thickness is not answered by the
   solve.
 
+### D5: whole profiles matched over a range of distances
+
+D5 is D3 with three changes, each taken from a published method for the
+same problem in layered rock, so that the comparison of contrast between
+places is not designed again here. The method is the simultaneous
+correlation of many well logs (Wheeler and Hale, 2014): every trace's
+whole profile is matched to many others' by a monotone stretch, and one
+least-squares system makes the matches agree. Nothing names a band, and
+nothing is seeded, so several bands in one place all count. This section
+was written from that method's source code and its comments, not from
+the paper; the implementer reads the paper or the thesis (Wheeler, 2015)
+first, and a difference from this section is a question to the planning
+session. The code's licence is the Common Public License 1.0: it is read,
+and nothing is copied from it.
+
+What stays from D3: the unknown (each trace's horizons z_v(λ) = λ +
+r_v(λ)), the features (the log of echoes 1 and 2, each divided by its
+SD; echo 3 is kept to judge), the data row's form, the stiffness along
+the trace (ε = 0.2), the gauge (the mean of r_v(λ) over the traces is 0
+at each level), the write-back (`patch_d3_lib.writeback2`), and the two
+start fields (D0 and D2a-wO). No setting is swept.
+
+**Change 1: whole profiles, with free ends.** D3 reads a shift of at
+most 0.3 in a window of 0.32. D5 matches the whole trace.
+
+- The matched signal: the derivative along u of each feature smoothed at
+  0.16 (D3's scale), both echoes. A slow change of level between two
+  places does not act, and every band edge and the grey-to-white step do.
+- The match of a pair (v, w) is dynamic warping: the monotone map
+  u ↦ u + s_vw(u) that makes the two signals differ least, with |s| at
+  most 0.8, a strain |ds/du| of at most 0.25, missing samples skipped,
+  and free ends: the map may begin and end at any lag within the limit,
+  so the tops of two traces need not correspond.
+- The top is not an anchor. The row r_v(0) = 0 of D3 is not used. A trace
+  that starts on an abraded face then takes the levels that its bands
+  give it. τ at the outer surface is reported as a map; on an intact
+  surface it is near one value, and where the upper layers are gone it
+  is deeper.
+- Weights are per sample, as in D3, read after the match: the local
+  correlation of the two matched signals in a window of 0.32, if
+  positive, times the saturation of the gradient energy. A band that is
+  in one trace and not in the other gets a low weight there and does not
+  spoil the rest of the pair.
+
+**Change 2: pairs over a range of distances.** D3 pairs only the mesh
+neighbours. D5 pairs each trace with its neighbours and with traces
+farther away, because a match over a long distance does not add up the
+errors of many short ones.
+
+- For each trace: its neighbours (D3's rule), and two traces drawn at
+  random, with a fixed seed, at each of the distances 0.5, 1, 2 and 4 mm
+  (within a quarter of the distance), measured in 3D between the traces'
+  starts. A pair is used once.
+- A pair may join the two sides of a crown through the WM blade. That is
+  the same cortex seen twice, and the match does not use the geometry.
+
+**Change 3: the matches are measured once, and the solve is on the
+whole field.** The matches come from the traces as sampled once in the
+start field. Nothing is sampled again from a fitted field and matched
+again: that was the rounds, which made D3 worse.
+
+- The data row is D3's, r_w − r_v = s_vw(λ + r_v), with s the match's
+  whole offset. Five outer passes update only where s is read, as the
+  published code does; after each pass z_v(λ) is made to rise with λ,
+  and the reversals are counted before that.
+- The smoothness across the traces (D3's μ) is not in the published
+  method, whose long pairs do that work. Two fits per start: μ = 0, the
+  published form, and μ = 10, D3's.
+
+**The traces.** They are gradient lines of the start field, as D3's
+columns, but started at the level u = 1.5 of the start field, one at
+each voxel of the patch's tissue that the level passes through, and
+traced both ways: outward to the surface or the edge of Ω, and inward to
+u = 4.4, the first decrease of u, or the edge of Ω. Started there, they
+spread toward the surface under a crown and run together over a shorter
+length below it than columns from the surface do. The area that a bundle
+keeps at each depth is reported.
+
+**Checks**, all on the real patches:
+
+- Identity: a pair of a trace with itself gives s = 0, and a fit of a
+  trace set against itself gives r = 0.
+- A known warp, as D3's check: half of the traces' features are
+  resampled with a known smooth r*, with tops moved, and the fit gives
+  it back.
+- Loop closure, the check against matching the wrong band: for sets of
+  three traces whose three pairs are all in the fit, the offset round
+  the loop, by the pairs' distances and by depth. It is reported as a
+  distribution and a map, and it gates nothing.
+- The noise floor: the fit with echo 1 alone against echo 2 alone.
+- The fixed point. A right τ is its own unfolding: traces sampled in
+  τ_D5 and matched again must give offsets near 0. This is measured once,
+  as a measure, and is not fitted again.
+- The two starts, as for D3.
+
+**Reported**: the measures per voxel (below) and item 3's measures, on
+both patches, beside D0, D2a-wO and D3's one pass; the checks; τ at the
+outer surface; the reversals; the folds; the laminar images and the six
+sections for the user.
+
 ### Not proposed, with the reason
 
 - Tube front growth: 10–13 hours for 1 cm³.
@@ -871,6 +971,11 @@ between columns and field. A field has no such step.
   surface is understood.
 - The joint warp by QPBO: it solves the top and the levels together; here
   the top is given.
+- Tracking one named layer from a seed, and finding the image's
+  gradients and linking them into surfaces: the cortex has several
+  contrast bands in many places, bands begin and end, and a tracker does
+  not know which band it is on. Published methods match whole profiles
+  and need neither (D5).
 
 ### Columns and the unfolded volume
 
@@ -949,18 +1054,15 @@ so that the views can be shown with the candidates not named.
   (operations and memory per voxel, and what a block needs from its
   neighbours).
 
-### Measures without columns, and the gradient surfaces
+### Measures per voxel
 
 On the second patch the columns from the outer surface run together
 under the crown (a bundle keeps 2 to 6 % of its area at 3 mm), so every
-measure that samples along them counts the same tissue many times, and
-the band and the edge are found along paths that the field under test
-made. The cortex also has several contrast bands in many places, so no
-measure may rest on one named band. Two things take the columns and the
-named band out. Neither is a τ candidate, and
-neither changes one.
+measure that samples along them counts the same tissue many times.
+These measures count each voxel once and use no column and no named
+band.
 
-**Measures per voxel.** The voxels are the tissue of Ω in the patch from
+The voxels are the tissue of Ω in the patch from
 the surface to the contrast edge + 0.5 mm of the field under test, each
 counted once.
 
@@ -974,56 +1076,7 @@ counted once.
   the layers nearby but drift over distance scores well at 0.5 mm and
   falls as the radius grows; a field that is rough scores badly at every
   radius.
-- Run on D0, D2a-wO and the two D3 fields of both patches as they are.
-
-**Gradient surfaces.** Every place where the image changes across the
-layers is found automatically and linked into pieces of surface. No
-layer is named, no seed is given, and no τ, column or label is used.
-The outer face of the tissue and the change to white matter come out as
-pieces like any other.
-
-- Features: the log of echoes 1 and 2, each divided by its SD, as in D3,
-  smoothed at σ = 1 voxel by normalised convolution over the tissue of
-  Ω. Echo 3 is not used, so it stays a check.
-- The step across the layers: g, the derivative of the smoothed feature
-  along the data normal n̂ (the three-point derivative of the
-  conventions), per echo and summed.
-- A point: a voxel where |g| is a maximum along n̂ against its two
-  neighbours at ± 1 voxel along n̂. Its place along n̂ is refined by the
-  parabola through the three values. A point carries its place, n̂, its
-  sign (brighter or darker inward, with inward from D0's gradient, which
-  only names the two signs), and its strength: |g| over the noise of g,
-  with the noise from the difference of the two echoes' g after each is
-  scaled to the other.
-- Pieces: two points in voxels that touch (26 neighbours) are linked when
-  they have the same sign and each lies within one voxel of the other's
-  tangent plane. A piece is a connected set of linked points. Nothing is
-  refused for low strength: every point and piece is kept with its
-  strength and area, and the views and tables are ordered by them.
-- Checks of the surfaces themselves:
-  - between echoes: for the points from echo 1 alone and from echo 2
-    alone, the share of each piece's points with a point of the same
-    sign from the other echo within one voxel along n̂, and the distance
-    to it. This is the noise floor;
-  - echo 3's mean profile across each large piece, aligned on its points;
-  - where two pieces of the same sign end within 2 voxels of each other
-    with an offset along n̂: counted and mapped. These are places where a
-    band ends, splits, or the linking failed; the user's eye says which.
-
-**What the pieces measure.** A field whose levels follow the layers is
-constant on every piece.
-
-- For each field and each piece: the SD of τ over the piece's points
-  after the piece's own mean is removed, and the angle between ∇τ and
-  the piece's normal (of a plane through its points within 0.5 mm).
-  Summed over the pieces with weights of area × strength, by depth, and
-  as maps. Neither needs a column or says which layer a piece is.
-- The same with the outer face's pieces and the white-matter pieces left
-  out (by their strength and sign, listed), so that the layers inside the
-  cortex are judged alone.
-
-Not part of this: a τ that is fitted to the pieces. That is decided
-after the user has seen them.
+- Run on D0, D2a-wO, the two D3 fields and D5's fields, on both patches.
 
 ## Work items
 
@@ -1158,24 +1211,28 @@ is merged, the next one is retargeted to `main`.
      both being shallow in the same place.
    - Results: `results.md` in the item's scratch directory, with the
      first patch's values beside the second's in every table.
-7. **Measures without columns, and the gradient surfaces**, on one branch from
-   `main`; PR base `main`.
+7. **D5 and the measures per voxel**, on one branch from `main`; PR base
+   `main`. Its own session, as item 5 had.
+   - First: the paper or the thesis of the method is read, and any
+     difference from the D5 section is put to the planning session.
    - `patch_voxel_measures.py`: the measures per voxel, for a list of
-     fields.
-   - `patch_gradsurf_lib.py` and `patch_gradsurf.py`: the points and
-     the pieces for one run (which echoes, σ) → the points with their
-     normals, signs, strengths and piece numbers, and a run record.
-   - `patch_gradsurf_measures.py`: the checks of the surfaces, and τ on
-     the pieces for a list of fields.
-   - Code check, on the real patch: the outer face of the tissue comes
-     out as pieces that lie within a voxel of S2c. No phantom.
-   - Runs: both patches; D0, D2a-wO and the two D3 fields. No new field
-     is made.
-   - Views for the user, sent as each exists: the points over echo 1 and
-     echo 3 in the three planes through the centre and 2.5 mm to each
-     side, coloured by sign, with strength as the line's weight; the
-     largest pieces in 3D; the ball measure's maps; the map of each
-     field's spread on the pieces.
+     fields. Run first, on the fields that exist.
+   - `patch_d5_lib.py`: the traces from a level, the warping of a pair,
+     the pairs by distance, the weights, the fit (D3's loop with the
+     changes of the D5 section), the loop closure.
+   - `patch_d5.py`: one run (patch, start field, μ, which echoes) → the
+     matches' record, the horizons, `tau.nii.gz` and `run.json`.
+     `patch_d5_checks.py`: the checks.
+   - `baillarger.flatten` and `baillarger.flattening` are used as they
+     are; D5's changes are in the prototype. Dynamic warping is written
+     here from the published description; no dependency is added.
+   - Runs: the checks; then both patches, from D0 and from D2a-wO, with
+     μ = 0 and μ = 10: eight fits, and the two single-echo fits per
+     patch from D0 at μ = 0. No sweep, no round.
+   - Views for the user, sent as each exists: the per-voxel maps of the
+     fields that exist; for each D5 fit the laminar images and the six
+     sections beside D3's, and the map of τ at the outer surface; the
+     loop closure's map.
    - Results: `results.md` in the item's scratch directory, both patches
      side by side.
 8. What goes into the package, with format specs (BIDS names, sidecars),
@@ -1253,9 +1310,9 @@ results through the planning session, and gives decisions through it.
 - Item 6 (the second patch) is the coordinator's, under the rules above.
   It sends the views of work item 6 as each exists, and stops after the
   results.
-- Item 7 is the coordinator's, under the same rules. The measures per
-  voxel run first, on the fields that exist; the gradient surfaces follow. It
-  stops after the results.
+- Item 7 (D5) has its own session and its own branch, under the
+  coordinator's rules, and reports to the planning session. It stops
+  after the results.
 - **Runs.** Heavy runs go under `scripts/memguard <whole GB>`, one at a
   time, with a cap of about 1.5 × the expected peak. The boxes are small
   (4.5 and 9.3 million voxels), so most runs are not heavy; two small
@@ -1311,10 +1368,11 @@ results through the planning session, and gives decisions through it.
     the test of the one-pass column fit without tuning, with the fit's
     noise floor from single echoes on both patches. Its outer face is
     slightly abraded; no rule is added for that.
-17. (2026-12-22) After the second patch: the fields are measured per
-    voxel, without columns, and the image's gradients across the layers
-    are found automatically and linked into surfaces, with no named
-    layer and no seed, because the cortex has several contrast bands in
-    many places. The surfaces are a target that depends on no τ and that
-    the user can see. A τ fitted to them is not started before the user
-    has seen them.
+17. (2026-12-22) After the second patch. The correct τ is also the
+    correct unfolding: its levels are the laminae and its gradient lines
+    are the columns, which are not the anatomical columns of cells and
+    fibres. The comparison of contrast between places is taken from a
+    published method and not designed again: whole profiles matched over
+    a range of distances, measured once, solved for the whole field, with
+    no named band, no seed and no anchor at the top (D5). The fields are
+    measured per voxel, without columns.
