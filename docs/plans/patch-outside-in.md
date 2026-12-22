@@ -1,9 +1,9 @@
 # One patch, from the outside in: the outer surface, then τ
 
-State: items 1 to 3 are merged. Item 4 (D3) is done and on PR #275; its
-results are in `reports/Column fit on one patch.md`.
-Item 5 (D4) is run from D0 and on PR #276; its results are in
-`reports/Tau as a field on the patch.md`.
+State: items 1 to 5 are merged. Item 4's results (D3) are in
+`reports/Column fit on one patch.md`, and item 5's (D4, run from D0) in
+`reports/Tau as a field on the patch.md`. Item 6 (the second patch) is
+specified and not started.
 
 ## Goal
 
@@ -42,6 +42,24 @@ evidence about which terms of the τ model the laminar signal needs.
   patch. The grid ends 93 voxels (14.9 mm) beyond the centre on the +i
   side, so the larger box cannot grow there; the test is of the other five
   faces.
+
+### The second patch
+
+- Centre: voxel (668, 219, 539) of the right hemisphere (the user's
+  choice), with the same labels and the same rule for the patch and its
+  box. Where the grid ends inside the margin, the box ends there, and the
+  record says which faces.
+- Its purpose is a test without tuning. On the first patch, echo 3 was
+  read while ε and μ were chosen, so its score there is not independent.
+  On the second patch every setting is the first patch's, fixed before
+  the run, and echo 3 is a fair test.
+- The outer face of this patch is slightly abraded in places (the user's
+  remark). There the surface that step 1 finds is the cut face of the
+  tissue, and the upper layers are missing, so depth 0 is not the top of
+  the cortex. No rule is added for this: the candidates run as they are,
+  and the views show what they do there. The measures are given for all
+  the columns; if the user outlines the abraded part, they are also given
+  inside and outside the outline.
 
 ## What the first look showed
 
@@ -1038,8 +1056,32 @@ is merged, the next one is retargeted to `main`.
    - Runs, on S2c, box, from D0: done, in `reports/Tau as a field on the
      patch.md`. Not run: the identity check, the runs from D2a-wO, the
      run with voxels left out.
-6. What goes into the package, with format specs (BIDS names, sidecars),
-   is decided from the results of items 4 and 5.
+6. **The second patch**, on one branch from `main`; PR base `main`.
+   - No new method. The scripts of items 1 to 4 run on the second centre
+     with the first patch's settings: the crop and the patch, S2c, D0,
+     D2a-wO, and D3 as one pass (ε = 0.2, μ = 10, the second write-back)
+     from each of the two starts. The margin test and the sweeps are not
+     repeated. A script changes only where the first centre or a path is
+     fixed in it, and the change makes it an argument.
+   - No setting is changed in the light of this patch's results. A step
+     that fails here is reported as a failure, with its views.
+   - The measures are item 3's, on D0, D2a-wO and the two D3 fields, with
+     the arrival angle from the plane in 3D. The script for that angle
+     becomes tracked here.
+   - The noise floor of D3, on both patches: the fit from D0 with echo 1
+     alone and with echo 2 alone. The two corrections are compared
+     (their difference on the flat map, its spread by depth, and the
+     correlation of the two), beside the correction of the fit with both
+     echoes. This says how much of a correction repeats between echoes.
+   - Views for the user: the patch outlined in the three planes; S2c over
+     echo 1; the laminar images and the six sections for D0, D2a-wO and
+     D3; the flat maps of the depth of the contrast edge and of the dark
+     band below the surface, on which a loss of the upper layers shows as
+     both being shallow in the same place.
+   - Results: `results.md` in the item's scratch directory, with the
+     first patch's values beside the second's in every table.
+7. What goes into the package, with format specs (BIDS names, sidecars),
+   is decided from the results of items 4 to 6.
 
 ## How the work is run
 
@@ -1110,6 +1152,9 @@ results through the planning session, and gives decisions through it.
   session names it. After item 3's results: stop.
 - Item 5 (D4) has its own session and its own branch, and reports to the
   planning session. Any further run of D4 waits for that session's word.
+- Item 6 (the second patch) is the coordinator's, under the rules above.
+  It sends the views of work item 6 as each exists, and stops after the
+  results.
 - **Runs.** Heavy runs go under `scripts/memguard <whole GB>`, one at a
   time, with a cap of about 1.5 × the expected peak. The boxes are small
   (4.5 and 9.3 million voxels), so most runs are not heavy; two small
@@ -1160,3 +1205,8 @@ results through the planning session, and gives decisions through it.
     D3's one pass, and it is written up as it stands. The work stays on
     the patch; whole-hemisphere solving is not a concern of this plan
     now.
+16. (2026-12-22) A second patch, at a centre of the user's choice, voxel
+    (668, 219, 539), is run with the first patch's settings unchanged, as
+    the test of the one-pass column fit without tuning, with the fit's
+    noise floor from single echoes on both patches. Its outer face is
+    slightly abraded; no rule is added for that.
