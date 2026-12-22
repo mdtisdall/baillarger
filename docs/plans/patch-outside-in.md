@@ -1,8 +1,8 @@
 # One patch, from the outside in: the outer surface, then τ
 
-State: a plan with the user's decisions, ready for a coordinator session
-to implement. No code of this plan is written. The first patch
-was looked at with scratch scripts (see "What the first look showed").
+State: items 1 to 3 are merged. Item 4 (D3) is done and on PR #275; its
+results are in `reports/Column fit on one patch.md`.
+Item 5 (D4) is specified and not started.
 
 ## Goal
 
@@ -386,7 +386,11 @@ One pass of anisotropic fast marching from the surface (`fronts.march`).
 
 - The data normal n̂ and its coherence c come from `orient.orient_arrays`
   on the box, with the cortex mask dilated by 0.48 mm (as the column top
-  stage), then `streamlines.eigen`.
+  stage), then `streamlines.eigen`. Two wider masks give the same
+  candidates again, under a suffix: the cortex dilated by 1.2 mm ("-w12")
+  and the tissue of Ω with no label in it ("-wO"), so that n̂ reaches past
+  the grey-to-white edge (`patch_tau_lib.data_normal`, its dilation or
+  mask; D1 and D2 take them as options). D2 uses the same n̂ and c.
 - The metric is `riemann_from_direction(n̂, 1 + (r − 1) c)`, and the
   identity where `orient` gives no value. Two runs: r = 1 and r = 3 (the
   value of the earlier one pass).
@@ -472,20 +476,21 @@ belong to the bottom, which is not named.
 
 ### D3: alignment of the profiles in the unfolded volume
 
-D3 is the only candidate that compares contrast between places. D0 uses
-no image. D1 and D2 use the image's local direction only: a level is made
-parallel to the layering at each voxel, and nothing says that the same
-band has the same τ at two places. D3 says that.
+D3 and D4 are the candidates that compare contrast between places. D0
+uses no image. D1 and D2 use the image's local direction only: a level
+is made parallel to the layering at each voxel, and nothing says that
+the same band has the same τ at two places. D3 says that.
 
-It keeps the columns of a start field and changes only the depth along
-each of them. It does not trace new columns and does not move the
-surface. The WM label enters no term of it.
+D3 is one pass. It keeps the columns of its start field and changes only
+the depth along each of them. The corrected depths are then written back
+as a field on the grid. D3 does not move the surface. The WM label enters
+no term of it.
 
 **Inputs**
 
-- The start field: D0, and one D2 field that the planning session names
-  after item 3's runs with the wider data normal. D0 has no image term,
-  so D3 from D0 shows what the alignment does alone.
+- The start field: D0, and D2a-wO, which is D2a with the data normal on
+  the tissue of Ω (no label in its mask). D0 has no image term, so D3 from
+  D0 shows what the alignment does alone.
 - The columns of the start field (`patch_columns.py`), with the trace
   end set for D3 by a rule that does not read the labels: each column
   goes to a coordinate of 4.4 (in mm for D0), or to the first decrease
@@ -494,7 +499,8 @@ surface. The WM label enters no term of it.
   that edge and about 1 mm of WM for every column.
 - A column's coordinate u is −τ of the start field along its path. The
   samples are at equal steps of u, 0.04, from u = 0 at the surface. A
-  column whose start was moved inward has no sample at u = 0; its first
+  start with |τ_start| at most 0.008 mm counts as u = 0. A column whose
+  start was moved inward by more has no sample at u = 0; its first
   samples are not valid.
 
 **Features**
@@ -502,6 +508,8 @@ surface. The WM label enters no term of it.
 - The log of echoes 1 and 2 at the samples, each divided by its SD over
   all valid samples. Echo 3 is not a feature: it is kept to judge the
   result.
+- The features are not averaged over neighbouring columns: the
+  smoothness is on the warp, not on the data.
 - No trend is removed and no sample is set to zero by a label. The
   shift estimator smooths at 0.16 and compares within a window of 0.32
   with the window's mean taken out, so a slow change of level does not
@@ -519,19 +527,30 @@ surface. The WM label enters no term of it.
   reference energy is the median over the valid samples of all pairs,
   the module's rule). The estimator is `flatten.shifts` with its first
   values: derivative scale 0.16, window 0.32, shifts within ± 0.3.
-- A second run takes the shifts from `flatten.dynamic_shifts` (the same
-  scales and bound, strain 0.2) with the same weights. It reaches shifts
-  that the gradient estimator cannot. The two are reported side by side.
 
 **The warp**
 
-- `flattening.fit` (`flatten.fit_warp`) finds, for each column v, its
-  horizons z_v(λ) = λ + r_v(λ): the coordinate u at which column v has
-  level λ. The levels are λ_j = 0.08 j up to the trace end.
-- Rows: r_w − r_v = s_vw(λ + r_v) for every pair and level, with the
-  pair's weight; ε (r_v(λ + 0.08) − r_v(λ)) = 0 with ε = 0.2; and
-  r_v(0) = 0, which is the model's top anchor. Four outer iterations,
-  the line preconditioner.
+- The fit finds, for each column v, its horizons z_v(λ) = λ + r_v(λ):
+  the coordinate u at which column v has level λ. The levels are
+  λ_j = 0.08 j up to the trace end.
+- It is `patch_d3_lib.fit_smooth`: the loop, the data rows and the prior
+  of `flatten.fit_warp`, with one more block of rows. With μ = 0 it gives
+  `fit_warp`'s result exactly.
+- Rows:
+  - data: r_w − r_v = s_vw(λ + r_v) for every pair and level, with the
+    pair's weight;
+  - stiffness along the column: ε (r_v(λ + 0.08) − r_v(λ)) = 0, with
+    ε = 0.2;
+  - smoothness across the columns: √μ (r_v − the mean of r_w over v's
+    mesh neighbours) = 0 at every level, with μ = 10, for each column
+    with at least 3 neighbours. A warp that is linear across the surface
+    costs nothing on a regular mesh, so the row does not pull the warp to
+    zero or to a constant;
+  - the anchor: r_v(0) = 0, which is the model's top anchor.
+- Four outer iterations. The solver is CG with the line preconditioner
+  (each column's own block). The preconditioner built from the prior
+  (`precond="prior"`) is used only where the line solve does not
+  converge. The minimiser is the same.
 - The gauge. The pair rows fix only differences between columns, so the
   solution has the mean of r_v(λ) over the columns equal to 0 at each
   level: λ is the mean start coordinate of its horizon over the patch.
@@ -549,18 +568,77 @@ surface. The WM label enters no term of it.
   with z_v(λ) = u (`flatten.tau_of`, which makes the horizons monotone
   first; the reversals are already counted). τ_D3 = −λ. A sample past
   the column's last level has no value.
-- In the volume: the difference δ = τ_D3 − τ_start at each sample is
-  spread to the 8 voxels round it with trilinear weights, and each
-  voxel's value is the weighted mean. τ_D3 = τ_start + δ at the voxels
-  with a weight; the other voxels have no value and are counted. The
-  columns start less than a voxel apart, so the patch is covered unless
-  they spread with depth; the count shows it.
+- In the volume, δ = τ_D3 − τ_start at the samples becomes a field on Ω
+  in three steps (`patch_d3_lib.writeback2`):
+  - each sample's δ is spread to the 8 voxels round it with trilinear
+    weights; the sums of the weighted δ and of the weights are kept as
+    two volumes;
+  - both volumes are smoothed by the same Gaussian, σ = 1 voxel, and
+    divided. The result is δ where the smoothed weight is at least 1e-3;
+  - δ on the other voxels of Ω is the harmonic fill: Laplace's equation
+    with the measured voxels as fixed values and no flux at Ω's border.
+- τ_D3 = τ_start + δ on all of Ω, so the field has the start field's whole
+  domain, and columns traced in it do not stop where the samples end. The
+  voxels are counted by source (measured, filled, not reached), and
+  |δ written − δ at the sample| is reported by band of depth.
 - The file is `tau.nii.gz` with its `run.json`, as every candidate's,
-  under the names D3-D0, D3-D0-dyn, D3-<the D2 field>. The columns and
-  all measures of item 3 are then run on it as on any candidate, so its
-  rows stand beside the others. Those columns are traced in τ_D3, so
-  they also show whether the field holds together away from the start
-  field's columns.
+  under the names D3-D0-e0.2-w2 and D3-wO-e0.2-w2 (the start field, ε,
+  the write-back). The columns and all measures of item 3 are run on it
+  as on any candidate, so its rows stand beside the others. Those columns
+  are traced in τ_D3, so they also show whether the field holds together
+  away from the start field's columns.
+
+**Reported for the field**
+
+- |∇τ| (median, 5th and 95th percentiles), the folds, and the columns
+  that are not monotone.
+- The angle between ∇τ_D3 and the start field's gradient, by band of
+  depth.
+- The two starts are a test. The fields from D0 and from D2a-wO are
+  compared by measures that do not depend on how a solve names its
+  levels: the angle between their gradients, and the distance between
+  their columns from the same vertex, by band of depth. Where the two
+  differ, the result depends on the start and is not trusted.
+- The bottom of the sulcus. The numbers are also given for the tenth of
+  the disc's vertices with the strongest surface curvature of the sign
+  that a sulcus bottom has (`frame.mesh_curvatures`, smoothed at 1 mm, as
+  the band measure uses), beside the rest of the disc.
+
+**The direction's checks**
+
+None of these is a term of the fit. A pass keeps its columns, so the
+direction of the columns is the start field's until the result is traced.
+The model's columns are the gradient lines of τ, which cross τ's levels at
+right angles. That they also cross the layers at right angles is an
+assumption: at 0.16 mm the image shows the layers and not the radial fibre
+bundles.
+
+- The arrival at the grey-to-white edge: the angle between the column's
+  tangent at its contrast edge and the normal of a plane fitted to the
+  edge points of the columns within 1.0 mm in 3D. It says how far the
+  columns are from crossing that edge at right angles. The neighbours are
+  not taken by their distance on the flat map: where columns converge,
+  the edge points of flat-map neighbours lie nearly on a line along the
+  column, the plane then contains the column, and the angle goes to 90°.
+  The normal of the plane is itself uncertain by several degrees, so
+  smaller differences between fields are not read.
+- The angle between the column's tangent and the data normal n̂ (c ≥
+  0.3), by depth, as maps.
+- The spreading of the columns: the area of each mesh triangle carried
+  along its three columns to the coordinates 1, 2 and 3, over its area
+  at the surface, against the surface's curvature. A bundle of columns
+  from the tight side of a bend must spread with depth.
+- Not done: penetrating vessels, the one marker in the image that the fit
+  does not use. First only how many dark tubular structures in the patch
+  run from the surface inward for more than 1 mm. If there are enough, the
+  distance between each one's path and the column from the same surface
+  point, by depth.
+- Not done: marks by the user on vessels or other radial structures at
+  the bottom of the sulcus, if the user makes them.
+- The streaks of the en-face images at depth are compared with the
+  columns' own convergence there (the flat position is the surface's, so
+  converging columns smear the image); they are not read as anatomy
+  unless that comparison leaves something over.
 
 **Checks with a known answer, on the real columns**
 
@@ -574,9 +652,10 @@ surface. The WM label enters no term of it.
   (the gauge). Reported: for each level of the unwarped fit, the spread
   over the columns of the warped fit's level at the same samples. No
   phantom is used.
-- A fixed point. D3 run a second time, on the unfolded volume resampled
-  at its own horizons, should give r near 0. The distribution of that
-  second r is reported.
+- A second pass. D3 run again on the unfolded volume resampled at its own
+  horizons gives a second r. The distribution of that r beside the first
+  is reported. It says how much one pass leaves undone; it is not a step
+  of D3.
 
 **Measures that the fit does not own**
 
@@ -586,15 +665,14 @@ nothing. These do not have that fault:
 
 - Echo 3, which is not a feature: explained variance by depth, over the
   cortex and to the contrast edge + 0.5 mm, beside the start field's.
-- Columns left out. One run leaves a random fifth of the columns out of
-  every pair. Their r is the mean of their mesh neighbours' r, repeated
-  until every left-out column has a value. Explained variance of echo 3
-  on the left-out columns alone, against the same columns in the full
-  fit and in the start field.
-- One echo against the other. A fit on echo 1 alone and a fit on echo 2
-  alone; the difference of their horizons is D3's noise floor.
-- The two estimators: the difference of the horizons from `shifts` and
-  from `dynamic_shifts`.
+- Columns left out. One run removes a random fifth of the columns from
+  every pair. They keep their smoothness and stiffness rows, so their r
+  comes from their neighbours by the fit itself. Explained variance of
+  echo 3 on the left-out columns alone, against the same columns in the
+  full fit and in the start field.
+- Not done: a fit on echo 1 alone and a fit on echo 2 alone, whose
+  difference would be D3's noise floor. Without it, D3 has no noise floor
+  of its own.
 
 **What is reported besides**
 
@@ -612,38 +690,171 @@ nothing. These do not have that fault:
 - The coordinate at the contrast edge, at the label entry and at the
   dark band (spread), and the band against the edge (slope, rank
   correlation), as item 3 reports them.
-- The guards of item 3 on the written field: folds, non-monotone
-  columns, the scale, and the angle between ∇τ_D3 and the start field's
-  gradient (the columns were not retraced during the fit, so a large
-  angle says that a second pass with new columns would differ).
-- Time, peak memory, and the cost at 50 µm by analysis. The module has a
-  blocked solve with a coarse gauge (`flatten_superblock`,
-  `gauge_offsets`); here the patch is one solve.
+- Time and peak memory. The patch is one solve.
 
 **Limits**
 
-- For: it applies the principle directly (contrast defines τ); the code
-  exists; every column starts at τ = 0 on a given surface, so the
-  alignment of the tops, which was the hard part before, is given.
+- For: it applies the principle directly (contrast defines τ); every
+  column starts at τ = 0 on a given surface, so the alignment of the
+  tops, which was the hard part before, is given; columns with no data
+  rows get from their neighbours nearly the result of the full fit.
 - Against: the shifts have several minima; the order is not kept by the
   fit; a vessel or another feature that crosses the layers is aligned
-  like a layer; one pass keeps the start field's columns. It is judged
-  only where the columns are judged good (columns before flattening).
+  like a layer; one stiffness along the column both holds down the noise
+  and charges for stretch, so moving the grey-to-white edge moves the
+  dark band; a pass keeps its columns, and new columns traced in the
+  result do not improve it (the report's rounds). It is judged only where
+  the columns are judged good (columns before flattening).
 
-### D3: alignment of the profiles in the unfolded volume
+### D4: τ as a field, with contrast compared between places
 
-The echoes are sampled along the columns of the best field so far into
-(position on the surface, depth). `flatten.fit_warp` then shifts and
-stretches each column's depth so that neighbouring profiles agree; the
-result is written back as τ. This item starts only after the results of
-D0 to D2 are read, and its details are written then.
+D4 has the term that D3 has and D1 and D2 do not: the same contrast has
+the same τ at places near each other. Its unknown is the field on the
+grid, not a depth along fixed columns. No column is part of the solve.
+Columns are traced afterwards in the result, to judge it and to draw it.
 
-- For: it applies the principle directly (contrast defines τ); the code
-  exists; here every column starts at τ = 0 on a given surface, so the
-  alignment of the tops, which was the hard part before, is given.
-- Against: the warp has several minima and does not keep the order by
-  itself; it is judged only after the columns are judged
-  (columns before flattening).
+Why. In D3 the fit along the columns was sound and its correction was a
+smooth function of position: columns with no data rows got the same
+result from their neighbours. What failed was each step between columns
+and field: the first write-back, and every round of trace, fit and
+write-back. One stiffness along a column also had to hold down the noise
+and charge for stretch, from an anchor at the surface, so that moving
+the grey-to-white edge moved the dark band with it. A field has no such
+step and no such chain.
+
+**Inputs**
+
+- The surface S2c and the patch, as for D3. Ω as for D2.
+- The start field τ_start: D0 and D2a-wO, each its own run. D3's result
+  is not a start, so that D4 is judged alone.
+- Features: the log of echoes 1 and 2, each divided by its SD, as in D3.
+  Echo 3 is not a feature.
+- No label enters a term. The solve's domain is the same for both
+  starts: the tissue voxels of Ω within 2 voxels (0.32 mm) of a sample
+  of D0's columns from the patch's disc, those columns traced with D3's
+  label-free end (to 4.4 mm). It is the patch's cortex and about 1 mm of
+  the white matter below it, about 150,000 voxels. At the domain's sides
+  and bottom nothing is fixed (zero flux). A profile's neighbourhood is
+  cut by the domain there; the measures are read on the disc, as for
+  every candidate.
+
+**The unknown**
+
+- δ on the voxels of the domain; τ = τ_start + δ. δ = 0 on the voxels
+  that the surface cuts.
+
+**The data term, first form: the image as a function of τ**
+
+- At a voxel x, the local profile f_x(t) is the mean of a feature over
+  the voxels y of the domain within 1 mm of x, by their τ(y), in bins of
+  0.08 with linear weights between bins. It is the feature against τ in
+  x's neighbourhood.
+- The row for x and each feature: f_x'(τ(x)) · δ(x) = I(x) − f_x(τ(x)),
+  with the profiles from the current field (lagged). Its weight is 1
+  over the feature's noise variance, so the row's part of the normal
+  matrix is f'² / σ². The noise of a feature at a voxel is the echo's
+  thermal σ over the local signal (the log), over the feature's SD.
+  Where the profile has no slope the row weighs nothing: a depth with no
+  contrast across the layers is carried by the regularity from the
+  depths above and below it. Nothing is set by hand for that.
+- The neighbourhood is isotropic in space at first. A profile from a
+  neighbourhood that is wider along the levels than across them is not
+  used before the first form is read.
+
+**The data term, second form, only if the first fails its opening
+check**
+
+- D3's shift estimator between two short profiles, each ±0.5 in τ along
+  the current gradient through one of two neighbouring voxels on about
+  the same level. The row: δ(x) − δ(y) = the shift. The same unknown and
+  the same regularity.
+
+**Regularity, on the field**
+
+- Smoothness along the levels: the second differences of δ in the two
+  directions perpendicular to the current ∇τ, weight μ_t.
+- Smoothness across the levels: the second difference of δ along ∇τ,
+  weight μ_n. It is separate from μ_t, so that the field may stretch
+  across the levels where the data says so.
+- A weak pull of |∇τ| to the start field's: the first difference of δ
+  along ∇τ, weight ν. It fixes the scale, as the weak pull to mm does in
+  the model.
+- No folds is checked, not enforced, in the first form.
+- The weights are swept, not chosen: the ratio of μ_n and ν to μ_t
+  decides whether a band comes out at a constant depth or at a constant
+  share of the thickness, and both ends are reported.
+
+**The solve**
+
+- Lagged: the profiles and the directions from the current field; one
+  sparse least-squares solve for δ (CG); the field is updated; repeat.
+  Eight iterations, fixed, each one reported.
+- The patch only. One solve has one unknown per voxel of the domain.
+
+**The opening check, before any solver is written**
+
+- On D0: the raw step of the first form, (I − f_x(τ)) / f_x'(τ) with the
+  weights f'²/σ², per voxel, with no regularity and no solve. The
+  domain's voxel count is reported.
+- Compared with D3's one-pass correction (D3-D0-e0.2-w2 − D0) on the
+  same voxels: maps on the flat grid at the depths 1.2, 2.0 and 2.8, the
+  weighted correlation, and the slope, by depth band. D3's one pass: ε =
+  0.2 along the column, a smoothness across the columns of weight 10
+  (each column's r against the mean of its mesh neighbours), and the
+  correction written back by a smoothed splat (σ = 1 voxel) continued
+  through Ω by a harmonic fill. In the results it is D3-D0-e0.2-w2, and
+  D3-wO-e0.2-w2 from D2a-wO.
+- If the raw step has the pattern of D3's correction, the first form
+  goes on. If it is noise, or if it sits one band off, the second form
+  is taken and the first is recorded as failed for its reason.
+
+**Checks**
+
+- Identity: on a field that the solve has already settled, one more
+  iteration changes nothing beyond the solver's tolerance.
+- Settling, the test that D3's rounds failed: per iteration, the size of
+  the step, the folds, |∇τ| (5th, 50th and 95th percentiles), and echo
+  3's explained variance on columns traced in that iteration's field. A
+  field that grows rougher with the iterations, or whose echo 3 falls,
+  has failed; the run is reported to its end and not stopped at its best
+  iteration.
+- The two starts: after each iteration, the angle between the gradients
+  of the fields from D0 and from D2a-wO and the distance between their
+  columns from the same vertex, by depth band.
+- Columns left out do not exist here. In their place: a fifth of the
+  domain's voxels, in blocks of 1 mm on the flat map, get no data rows;
+  echo 3 and the features on those voxels, beside the full fit and the
+  start.
+
+**Measures the solve does not own**
+
+- Item 3's columns and measures on the result, beside D0, D2a-wO and
+  D3's one pass from each start: the spread of the coordinate at the
+  contrast edge and at the dark band (the band also as a share of the
+  thickness), band against edge, echoes 1 and 3 explained by depth, the
+  angle of ∇τ to n̂, folds, columns that are not monotone.
+- The same for the tenth of the vertices at the bottom of the sulcus,
+  with the arrival angle at the contrast edge and the spreading of the
+  columns, as "The direction's checks" defines them.
+- The laminar images in the form the user reads are drawn by
+  `patch_laminar.py`, which item 5 adds to the tracked scripts: the
+  script used for items 3 and 4, unchanged in what it draws. The same
+  depths and the same grey rule as for D0 and D3 (each en-face image by
+  its own percentiles, each candidate's sections by that candidate's
+  percentiles); the six-panel section figure has one grey range for all
+  its panels.
+
+**Limits**
+
+- For: one unknown and no step between two representations; the
+  regularity acts where it is meant; the data term switches itself off
+  where there is no contrast; the cost on the patch is small.
+- Against: it is not tested. The local profile comes from the field that
+  it corrects, so a start that is one band off can confirm itself; the
+  two starts are the guard. A feature that crosses the layers is pulled
+  to a level, as in D3. Whether a band belongs at a constant depth or at
+  a constant share of the thickness is not answered by the solve. D3's
+  one pass may stay the better result.
 
 ### Not proposed, with the reason
 
@@ -685,7 +896,7 @@ D0 to D2 are read, and its details are written then.
   `viewer/flatmap.py` builds them.
 - The unfolded volume: for each column, the three echoes at equal steps
   of its coordinate, found by interpolation along the path: steps of
-  0.04 mm from 0 to 4.5 mm for D0, D1 and D2; steps of 1/60 from 0 to 1
+  0.04 mm from 0 to 6 mm for D0, D1 and D2; steps of 1/60 from 0 to 1
   for R1 and R2. For views it is put on a 0.16 mm grid of the flat
   position.
 - The thickness fraction of a column of D0, D1 or D2 is its depth over
@@ -801,29 +1012,56 @@ is merged, the next one is retargeted to `main`.
      `run.json`.
    - Done: all candidates on S0 and the chosen surface, both boxes, the
      measures and views, and the results file.
-4. **D3**, after the results of item 3 are read, on a branch of its own
-   with item 3's last branch merged into it; PR base that branch.
+4. **D3**, after the results of item 3 are read, on one branch from
+   `main` (items 1 to 3 are merged); PR base `main`.
    - `patch_columns.py`: the trace end as an argument (item 3's rule
      stays the default), for D3's label-free end.
    - `patch_d3_lib.py`: the columns' samples as the arrays that
-     `flattening.pair_shifts` and `flattening.fit` take, the pairs from
-     the disc's mesh edges, the features, the level of a sample, and the
-     field in the volume.
-   - `patch_d3.py`: one run (start field, estimator, feature echoes, the
-     columns left out) → the shifts' record, the horizons, `tau.nii.gz`
-     and `run.json`; with flags for the two checks.
-   - `patch_d3_measures.py`: the fit's own tables and figures. The
-     measures of item 3 are run on D3's fields by item 3's scripts.
+     `flattening.pair_shifts` and the fit take, the pairs from the disc's
+     mesh edges, the features, the fit with the smoothness rows, the level
+     of a sample, and the write-back.
+   - `patch_d3.py`: one run (start field, ε, μ, the columns left out) →
+     the shifts' record, the horizons, `tau.nii.gz` and `run.json`; with
+     flags for the two checks. `patch_d3_write2.py`: the write-back of a
+     run's horizons.
+   - The fit's own tables and figures: `patch_d3_smooth_report.py` (μ),
+     `patch_d3_eps_report.py` (ε), `patch_d3_band_echo.py` (the dark band
+     by echo), `patch_d3_guard.py` (the angle to the start field),
+     `patch_d3_sections6.py` (sections side by side). The measures of item
+     3 are run on D3's fields by item 3's scripts.
+   - `patch_d3_rounds.py`: the comparison of rounds, and the direction's
+     checks. Its arrival angle uses the plane on the flat map, not the 3D
+     plane that this plan defines; the 3D angles in the report are from a
+     separate analysis that is not tracked.
    - `baillarger.flatten` and `baillarger.flattening` are used as they
      are. A change to either is a question to the planning session.
-   - Runs, on S2c, box: the two checks on D0's columns first. Then
-     D3-D0 and D3-D0-dyn; the fits on echo 1 alone and echo 2 alone; the
-     run with a fifth of the columns left out; then the same set from
-     the named D2 field.
-   - Done: those fields with item 3's measures beside D0 and the start
-     fields, D3's own tables and figures, and the results file.
-5. What goes into the package, with format specs (BIDS names, sidecars),
-   is decided from the results.
+   - Done: D3 from D0 and from D2a-wO on S2c, box, with item 3's measures
+     beside the start fields, the sweeps of μ and ε, the rounds as a
+     tested variant, and the report.
+5. **D4**, on one branch from `main` after item 4 is merged (or on item
+   4's branch as its base until then); PR base `main`.
+   - `patch_d4_check.py`: the opening check (the raw step of the first
+     form against D3's one-pass correction).
+   - `patch_d4_lib.py`: the local profiles, the data rows of each form,
+     the regularity's rows from the current directions, the lagged
+     solve.
+   - `patch_d4.py`: one run (start field, form, the weights, the voxels
+     left out) → `tau.nii.gz` per iteration and `run.json`.
+   - `patch_d4_measures.py`: the solve's own tables and figures. The
+     measures of item 3 are made by the scripts that exist.
+   - `patch_laminar.py`: the laminar images in the form the user reads;
+     the script used for items 3 and 4, unchanged in what it draws.
+   - Runs, on S2c, box: the opening check. Then, with the form that
+     passed it: the sweep of the weights from D0; the settling and
+     identity checks; the same from D2a-wO; the run with voxels left
+     out.
+   - Each chain of runs is kept to minutes per step; no solver-scaling
+     work.
+   - Done: the fields with item 3's measures beside D0, D2a-wO and D3's
+     one pass, D4's own tables and figures, the laminar images, and the
+     results file.
+6. What goes into the package, with format specs (BIDS names, sidecars),
+   is decided from the results of items 4 and 5.
 
 ## How the work is run
 
@@ -879,6 +1117,8 @@ results through the planning session, and gives decisions through it.
     centre;
   - each D3 fit when it exists: the same two sections of echo 3 before
     and after the warp, with the horizons drawn on the first.
+  - D4: the opening check's maps; the per-iteration curves; the laminar
+    images of the result.
   The planning session passes each on to the user in a few lines, with
   anything that looks wrong said first, and starts a viewer on the scratch
   outputs when a surface is worth a look in 3D. The full measures and
@@ -890,6 +1130,9 @@ results through the planning session, and gives decisions through it.
   (with the path of `results.md`): a message, and go on. Item 3 runs on
   S0 as soon as it exists, and on the chosen surface when the planning
   session names it. After item 3's results: stop.
+- Item 5 (D4) is run by its own session, started by the user, on its own
+  branch; it stops after the opening check and after the first sweep and
+  reports to the planning session.
 - **Runs.** Heavy runs go under `scripts/memguard <whole GB>`, one at a
   time, with a cap of about 1.5 × the expected peak. The boxes are small
   (4.5 and 9.3 million voxels), so most runs are not heavy; two small
@@ -923,3 +1166,17 @@ results through the planning session, and gives decisions through it.
     that the boundary is a contrast feature of the profiles. τ is to
     keep that contrast level as it keeps the bands of the cortex. The WM
     label's face is not a term of any τ candidate but R1 and R2.
+13. (2026-12-20) Item 4 is started, with D2a-wO (D2a with the data normal
+    on the tissue of Ω) as the second start field.
+14. (2026-12-20) The columns are the gradient lines of τ and may bend
+    with depth where the thickness changes, so tracing them again in each
+    pass's result was to be tested. D3 is one pass: the test, four rounds
+    from each start, made the field worse after the first. At 0.16 mm the
+    image does not show the fibre bundles, so the columns' direction rests
+    on the layers and is checked by geometry; vessels and the user's marks
+    are further checks that have not been made.
+15. (2026-12-21) D4 is added: τ as a field on the grid with contrast
+    compared between places, columns traced only afterwards. D3's one
+    pass from each start is the reference it is measured against. The
+    work stays on the patch; whole-hemisphere solving is not a concern
+    of this plan now.
