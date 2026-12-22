@@ -3,8 +3,9 @@ contrast compared between places): what D4's scripts share.
 
 This file has the parts that the opening checks need (no solver): for the
 first data form the domain, the features on the grid, the local profiles and
-the raw step; for the second form (described at its section below) the
-domain round D0's columns, the gradient-line profiles and the pairs.
+the raw step; for the second form (described at its sections below) the
+domain round D0's columns, the gradient-line profiles and the pairs. Then
+the second form's rows and one least-squares solve for δ.
 
 - Domain: the voxels where the start field is finite (Ω, inside the
   surface) with 0 ≤ −τ_start ≤ END_DEPTH. No label.
@@ -30,6 +31,7 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -367,3 +369,240 @@ def line_profiles(tau_c: np.ndarray, echoes: np.ndarray, dom: np.ndarray, vox: n
         sds.append(sd)
     other = [e for e in range(3) if e not in which]
     return Lines(np.arange(n) * step, F, M, np.where(M, Eraw[other[0]], np.nan), X, j0, u0, g0, sds, notconv)
+
+
+# ------------------------------------------------------------------ the solve (second form)
+#
+# Unknown: Δ = τ − τ_start at the domain's voxels (the plan's δ, τ = τ_start
+# + δ). An iteration's shifts are measured on the current field, whose Δ is
+# Δ_prev, so its data rows are on the increment Δ − Δ_prev; the regularity
+# rows are on Δ itself, so that the smoothness and the pull of |∇τ| to the
+# start field's hold for the field and are not forgotten from one iteration
+# to the next. Below δ stands for Δ in the regularity rows and for the
+# increment in the data rows. Δ = 0 at the voxels that the
+# surface cuts: the domain's voxels with a face neighbour outside the surface
+# (φ ≤ 0). At the domain's other borders nothing is fixed: a neighbour that
+# is not in the domain is replaced by the voxel itself in a first or second
+# difference (zero flux), and a mixed difference with a corner outside the
+# domain is left out.
+#
+# Rows (plain differences per voxel step, not divided by the voxel size):
+# - data, per face pair (x, y) with weight w > 0: √w (δ(x) − δ(y) + s_xy),
+#   s_xy and w from flattening.pair_shifts at the node nearest x's own u;
+# - along the levels, weight μ_t: t1ᵀ H t1 and t2ᵀ H t2, H the matrix of
+#   second differences of δ, t1 and t2 two unit vectors perpendicular to
+#   n = ∇τ / |∇τ| of the current field at the voxel (t1 = n × the axis on
+#   which n is smallest, normalised; t2 = n × t1). No cross row t1ᵀ H t2, so
+#   the rows depend on that choice of t1;
+# - across the levels, weight μ_n: nᵀ H n;
+# - the pull of |∇τ| to the start field's, weight ν: n · (first differences
+#   of δ).
+# A voxel with no finite gradient has no regularity rows (counted).
+# - the gauge (gauge_rows; optional), one row per level of the current field
+#   (nodes every GAUGE_BIN in u = −τ, linear weights): W · (the weighted mean
+#   of Δ over the node's voxels) = 0. The shifts are in units of τ, so a field
+#   that compresses its levels lowers every shift without aligning anything;
+#   the rows say that a level keeps its name on average over the domain, as
+#   D3's horizons do (the mean of r over the columns is 0 at each level).
+# The normal equations are solved by CG (scipy.sparse.linalg.cg) with the
+# diagonal as preconditioner, to CG_RTOL or CG_MAXITER.
+
+CG_RTOL = 1e-6
+CG_MAXITER = 3000
+GAUGE_BIN = 0.08
+#: W: against a level's pair weights (about 4,000 per level) W² = 4e6
+GAUGE_W = 2000.0
+
+
+def gauge_rows(u: np.ndarray, bin_: float = GAUGE_BIN) -> tuple[Any, np.ndarray, np.ndarray]:
+    """(G, nodes, support): G (K, N) with rows summing to 1, G @ Δ the weighted
+    mean of Δ at each node; nodes the u of the rows; support their summed
+    weights. u (N,) the current field's u at the domain's voxels, clipped at
+    0; nodes with no voxel have no row."""
+    import scipy.sparse as sp
+
+    q = np.maximum(np.asarray(u, np.float64), 0.0) / bin_
+    k0 = np.floor(q).astype(np.int64)
+    f = q - k0
+    n, K = len(q), int(k0.max()) + 2
+    me = np.arange(n)
+    H = sp.csr_matrix((np.concatenate([1.0 - f, f]), (np.concatenate([k0, k0 + 1]), np.concatenate([me, me]))),
+                      shape=(K, n))
+    sup = np.asarray(H.sum(1)).ravel()
+    has = sup > 1e-9
+    return (sp.diags(1.0 / sup[has]) @ H[has]).tocsr(), np.flatnonzero(has) * bin_, sup[has]
+
+
+def surface_cut(dom: np.ndarray, phi: np.ndarray) -> np.ndarray:
+    """(N,) the domain's voxels with a face neighbour where φ ≤ 0."""
+    out = np.asarray(phi) <= 0
+    near = np.zeros(dom.shape, bool)
+    for a in range(3):
+        for d in (-1, 1):
+            sh = np.roll(out, d, axis=a)
+            edge = [slice(None)] * 3
+            edge[a] = 0 if d == 1 else -1
+            sh[tuple(edge)] = False
+            near |= sh
+    cut: np.ndarray = near[dom]
+    return cut
+
+
+@dataclass
+class Stencils:
+    """Difference matrices over the domain's voxels (N × N, plain differences)."""
+
+    d1: list[Any]              # per axis: (δ(+) − δ(−)) / 2, zero flux
+    d2: list[Any]              # per axis: δ(+) − 2 δ + δ(−), zero flux
+    dm: dict[tuple[int, int], Any]  # (a, b), a < b: mixed, 0 where a corner is missing
+
+
+def stencils(dom: np.ndarray) -> Stencils:
+    import scipy.sparse as sp
+
+    N = int(dom.sum())
+    idx = -np.ones(dom.shape, np.int64)
+    idx[dom] = np.arange(N)
+    ijk = np.argwhere(dom)
+    shape = np.asarray(dom.shape)
+    me = np.arange(N)
+
+    def nb(off: tuple[int, int, int]) -> np.ndarray:
+        q = ijk + np.asarray(off)
+        ok = (q >= 0).all(1) & (q < shape).all(1)
+        j = -np.ones(N, np.int64)
+        j[ok] = idx[tuple(q[ok].T)]
+        return j
+
+    def mat(cols: list[np.ndarray], vals: list[np.ndarray], keep: np.ndarray | None = None) -> Any:
+        r = np.concatenate([me if keep is None else me[keep]] * len(cols))
+        return sp.csr_matrix((np.concatenate(vals), (r, np.concatenate(cols))), shape=(N, N))
+
+    d1, d2 = [], []
+    for a in range(3):
+        e = [0, 0, 0]
+        e[a] = 1
+        p, m = nb((e[0], e[1], e[2])), nb((-e[0], -e[1], -e[2]))
+        pp, mm = np.where(p >= 0, p, me), np.where(m >= 0, m, me)
+        one = np.ones(N)
+        d1.append(mat([pp, mm], [0.5 * one, -0.5 * one]))
+        d2.append(mat([pp, me, mm], [one, -2.0 * one, one]))
+    dm: dict[tuple[int, int], Any] = {}
+    for a in range(3):
+        for b in range(a + 1, 3):
+            cs = []
+            for sa, sb in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+                e = [0, 0, 0]
+                e[a], e[b] = sa, sb
+                cs.append(nb((e[0], e[1], e[2])))
+            keep = np.all([c >= 0 for c in cs], axis=0)
+            q = 0.25 * np.ones(int(keep.sum()))
+            dm[(a, b)] = mat([cs[0][keep], cs[1][keep], cs[2][keep], cs[3][keep]], [q, -q, -q, q], keep)
+    return Stencils(d1, d2, dm)
+
+
+def regularity(st: Stencils, g: np.ndarray) -> tuple[Any, Any, Any, Any, int]:
+    """(T1, T2, Nn, G1, voxels without a direction): the rows' matrices."""
+    import scipy.sparse as sp
+
+    gn = np.linalg.norm(g, axis=1)
+    ok = np.isfinite(g).all(1) & (gn > 0)
+    n = np.where(ok[:, None], g / np.where(ok, gn, 1.0)[:, None], 0.0)
+    k = np.argmin(np.abs(n), axis=1)
+    ax = np.zeros_like(n)
+    ax[np.arange(len(n)), k] = 1.0
+    t1 = np.cross(n, ax)
+    l1 = np.linalg.norm(t1, axis=1)
+    t1 = np.where(ok[:, None], t1 / np.where(l1 > 0, l1, 1.0)[:, None], 0.0)
+    t2 = np.cross(n, t1)
+
+    def quad(d: np.ndarray) -> Any:
+        M = sum(sp.diags(d[:, a] ** 2) @ st.d2[a] for a in range(3))
+        for (a, b), Dm in st.dm.items():
+            M = M + sp.diags(2.0 * d[:, a] * d[:, b]) @ Dm
+        return M.tocsr()
+
+    G1 = sum(sp.diags(n[:, a]) @ st.d1[a] for a in range(3)).tocsr()
+    return quad(t1), quad(t2), quad(n), G1, int((~ok).sum())
+
+
+def pair_numbers(shift: np.ndarray, weight: np.ndarray, pairs: np.ndarray, j0: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(s, w) per pair: the estimator's shift and weight at the node nearest
+    the first voxel's own u."""
+    n = shift.shape[1]
+    rows = np.arange(len(pairs))
+    jx = np.clip(j0[pairs[:, 0]], 0, n - 1)
+    return shift[rows, jx].astype(np.float64), weight[rows, jx].astype(np.float64)
+
+
+def solve_delta(pairs: np.ndarray, s: np.ndarray, w: np.ndarray, st: Stencils, g: np.ndarray, fixed: np.ndarray,
+                mu_t: float, mu_n: float, nu: float, prev: np.ndarray | None = None,
+                data: np.ndarray | None = None, gauge: Any = None, gauge_w: float = GAUGE_W) -> tuple[np.ndarray, dict[str, Any]]:
+    """One least-squares solve. prev (N,): Δ_prev = the current field − the
+    start field (default 0). Returns the increment Δ − Δ_prev (N,). data (P,):
+    the pairs that give a data row (default all with w > 0). gauge: G of
+    gauge_rows (default no gauge); GᵀG is dense, so it is applied as an
+    operator, and the preconditioner is the exact inverse of D + W² GᵀG, D the
+    diagonal of the other rows' normal matrix (Woodbury, one small dense
+    system of the number of levels)."""
+    import scipy.sparse as sp
+    from scipy.sparse.linalg import LinearOperator, cg
+
+    N = len(fixed)
+    use = (w > 0) if data is None else (data & (w > 0))
+    P = int(use.sum())
+    x, y = pairs[use, 0], pairs[use, 1]
+    A = sp.csr_matrix((np.concatenate([np.ones(P), -np.ones(P)]), (np.tile(np.arange(P), 2), np.concatenate([x, y]))),
+                      shape=(P, N))
+    T1, T2, Nn, G1, nodir = regularity(st, g)
+    Wd = sp.diags(w[use])
+    M = (A.T @ Wd @ A + mu_t * (T1.T @ T1 + T2.T @ T2) + mu_n * (Nn.T @ Nn) + nu * (G1.T @ G1)).tocsr()
+    pv = np.zeros(N) if prev is None else np.asarray(prev, np.float64)
+    rhs = A.T @ (w[use] * (A @ pv - s[use]))
+    free = ~fixed
+    Mf = M[free][:, free]
+    bf = rhs[free]
+    dg = Mf.diagonal()
+    Gf = None if gauge is None else gauge[:, np.flatnonzero(free)].tocsr()
+    lone = dg <= 0
+    dinv = np.where(lone, 1.0, 1.0 / np.where(lone, 1.0, dg))
+    if lone.any():
+        Mf = (Mf + sp.diags(lone.astype(np.float64))).tocsr()
+    its = [0]
+
+    def cb(_: Any) -> None:
+        its[0] += 1
+
+    GfT = None if Gf is None else Gf.T.tocsr()
+    small = None
+    if Gf is not None:
+        small = np.linalg.inv(np.eye(Gf.shape[0]) / gauge_w**2 + (Gf @ sp.diags(dinv) @ GfT).toarray())
+
+    def precondition(v: np.ndarray) -> np.ndarray:
+        y = dinv * v
+        return y if small is None else y - dinv * (GfT @ (small @ (Gf @ y)))
+
+    def apply(v: np.ndarray) -> np.ndarray:
+        r_ = Mf @ v
+        return r_ if Gf is None else r_ + gauge_w**2 * (GfT @ (Gf @ v))
+
+    sol, flag = cg(LinearOperator(Mf.shape, matvec=apply, dtype=np.float64), bf, rtol=CG_RTOL, maxiter=CG_MAXITER,
+                   x0=pv[free], M=LinearOperator(Mf.shape, matvec=precondition, dtype=np.float64), callback=cb)
+    rel = float(np.linalg.norm(apply(sol) - bf) / max(np.linalg.norm(bf), 1e-300))
+    tot = np.zeros(N)
+    tot[free] = sol
+    delta = tot - np.where(fixed, 0.0, pv)
+    res = A @ delta + s[use]
+    info = dict(DataRows=P, Unknowns=int(free.sum()), Fixed=int(fixed.sum()), UnknownsWithNoRow=int(lone.sum()),
+                VoxelsWithoutDirection=nodir, CGIterations=its[0], CGFlag=int(flag), CGRelResidual=rel,
+                Converged=bool(flag == 0), CGRtol=CG_RTOL, CGMaxIter=CG_MAXITER,
+                DataRmsBefore=float(np.sqrt((w[use] * s[use] ** 2).sum() / w[use].sum())),
+                DataRmsAfterLinear=float(np.sqrt((w[use] * res**2).sum() / w[use].sum())),
+                RegularityRms=dict(T=float(np.sqrt(((T1 @ tot) ** 2 + (T2 @ tot) ** 2).mean())),
+                                   N=float(np.sqrt(((Nn @ tot) ** 2).mean())),
+                                   G=float(np.sqrt(((G1 @ tot) ** 2).mean()))))
+    if gauge is not None:
+        info["GaugeMeanAfter"] = [round(float(v), 7) for v in gauge @ tot]
+        info["GaugeMeanAbsMax"] = float(np.abs(gauge @ tot).max())
+        info["GaugeW"] = gauge_w
+    return delta, info
