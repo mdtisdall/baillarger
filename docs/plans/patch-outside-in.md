@@ -3,7 +3,9 @@
 State: items 1 to 5 are merged. Item 4's results (D3) are in
 `reports/Column fit on one patch.md`, and item 5's (D4, run from D0) in
 `reports/Tau as a field on the patch.md`. Item 6 (the second patch) is
-specified and not started.
+run and merged; its tables are in the item's `results.md` and not yet in
+a report. Item 7 (measures without columns, and the layers tracked as
+surfaces) is specified and not started.
 
 ## Goal
 
@@ -947,6 +949,75 @@ so that the views can be shown with the candidates not named.
   (operations and memory per voxel, and what a block needs from its
   neighbours).
 
+### Measures without columns, and the layers as tracked surfaces
+
+On the second patch the columns from the outer surface run together
+under the crown (a bundle keeps 2 to 6 % of its area at 3 mm), so every
+measure that samples along them counts the same tissue many times, and
+the band and the edge are found along paths that the field under test
+made. Two things take the columns out. Neither is a τ candidate, and
+neither changes one.
+
+**Measures per voxel.** The voxels are the tissue of Ω in the patch from
+the surface to the contrast edge + 0.5 mm of the field under test, each
+counted once.
+
+- Explained variance by τ over the whole patch: as the measure above,
+  with voxels in place of column samples, in bins of 0.08.
+- The same within a ball: for ball centres on a 0.5 mm lattice in those
+  voxels, 1 − (mean variance within a τ bin) / (variance) over the
+  ball's voxels, for radii of 0.5, 1 and 2 mm. Reported per echo, raw and
+  with the trend removed: the median over the centres, by the centre's
+  depth, and as a map in the three planes. A field whose levels follow
+  the layers nearby but drift over distance scores well at 0.5 mm and
+  falls as the radius grows; a field that is rough scores badly at every
+  radius.
+- Run on D0, D2a-wO and the two D3 fields of both patches as they are.
+
+**Horizons.** The dark band and the contrast edge are each tracked
+through the volume as a surface, from a seed, with no τ and no column.
+A horizon is a set of points, at most one per voxel, each with a normal,
+a confidence and the order in which it was reached.
+
+- Features: the log of echoes 1 and 2, each divided by its SD, as in D3.
+  Echo 3 is not used, so it stays a check.
+- A point's profile is the features sampled along the data normal n̂ at
+  the point, over ± 0.6 mm in steps of half a voxel.
+- The seed: on the line along n̂ through the patch's centre, the interior
+  minimum of the detrended profile (the band) and the steepest step
+  toward the WM (the edge). The user may give another seed.
+- Growth, best first: from an accepted point, candidates are one voxel
+  away along four directions in the plane across its n̂. A candidate's
+  profile is compared with the mean profile of the accepted points within
+  0.5 mm by the shift estimator of D3 (`flatten.shifts`), and the
+  candidate moves along its n̂ by the shift, by one voxel at most. Its
+  confidence is the estimator's correlation at that shift. The candidate
+  with the highest confidence in the queue is accepted next, so weak
+  places are reached last and from several sides.
+- Nothing is refused for low confidence: growth ends at the tissue's
+  boundary, and 1 mm beyond the patch. A point keeps its confidence, and
+  the views show it.
+- The tracker's own error, the mis-tie: when a candidate falls in a voxel
+  that already holds a point, the distance along n̂ between the two is
+  recorded and the first point stays. Mis-ties above one voxel are
+  listed with their places, for the user.
+- Its checks: the horizon from echo 1 alone against the one from echo 2
+  alone (the distance between them is the noise floor); the horizon from
+  a second seed 3 mm from the first; echo 3's mean profile across the
+  horizon, aligned on the horizon's points.
+
+**What the horizons measure.**
+
+- For each field: τ on each horizon (SD and IQR over its points, and a
+  map), and the angle between ∇τ and the horizon's own normal (of a plane
+  through its points within 0.5 mm). These need no column.
+- The distance from the outer surface to the band, from the band to the
+  edge, and their ratio, as maps on the band's points. A loss of the
+  upper layers shows as the first being short where the second is not.
+
+Not part of this: a τ that is fitted to the horizons. That is decided
+after the user has seen them.
+
 ## Work items
 
 Scripts are in `prototypes/scripts/` and take their paths as arguments.
@@ -1080,8 +1151,28 @@ is merged, the next one is retargeted to `main`.
      both being shallow in the same place.
    - Results: `results.md` in the item's scratch directory, with the
      first patch's values beside the second's in every table.
-7. What goes into the package, with format specs (BIDS names, sidecars),
-   is decided from the results of items 4 to 6.
+7. **Measures without columns, and the horizons**, on one branch from
+   `main`; PR base `main`.
+   - `patch_voxel_measures.py`: the measures per voxel, for a list of
+     fields.
+   - `patch_horizon_lib.py` and `patch_horizon.py`: the tracker and one
+     run (which layer, the seed, which echoes) → the points with their
+     normals, confidences, order and mis-ties, and a run record.
+   - `patch_horizon_measures.py`: the checks of the horizons, τ on the
+     horizons for a list of fields, and the distance maps.
+   - Code check of the tracker: on a crop of the real patch, a start
+     from the far side of the disc reaches the first seed's voxel within
+     the noise floor. No phantom.
+   - Runs: both patches; the band and the edge; D0, D2a-wO and the two
+     D3 fields. No new field is made.
+   - Views for the user, sent as each exists: each horizon over echo 1
+     and echo 3 in the three planes through the centre and 2.5 mm to
+     each side, coloured by confidence, with the mis-ties marked; the
+     ball measure's maps; the distance maps.
+   - Results: `results.md` in the item's scratch directory, both patches
+     side by side.
+8. What goes into the package, with format specs (BIDS names, sidecars),
+   is decided from the results of items 4 to 7.
 
 ## How the work is run
 
@@ -1155,6 +1246,9 @@ results through the planning session, and gives decisions through it.
 - Item 6 (the second patch) is the coordinator's, under the rules above.
   It sends the views of work item 6 as each exists, and stops after the
   results.
+- Item 7 is the coordinator's, under the same rules. The measures per
+  voxel run first, on the fields that exist; the horizons follow. It
+  stops after the results.
 - **Runs.** Heavy runs go under `scripts/memguard <whole GB>`, one at a
   time, with a cap of about 1.5 × the expected peak. The boxes are small
   (4.5 and 9.3 million voxels), so most runs are not heavy; two small
@@ -1210,3 +1304,9 @@ results through the planning session, and gives decisions through it.
     the test of the one-pass column fit without tuning, with the fit's
     noise floor from single echoes on both patches. Its outer face is
     slightly abraded; no rule is added for that.
+17. (2026-12-22) After the second patch: the fields are measured per
+    voxel, without columns, and the dark band and the contrast edge are
+    tracked through the volume as surfaces from seeds, as a target that
+    depends on no τ and that the user can see and correct. A τ fitted to
+    those surfaces with the data normal, in one solve, is the step after,
+    and is not started before the user has seen the surfaces.
