@@ -868,12 +868,37 @@ places is not designed again here. The method is the simultaneous
 correlation of many well logs (Wheeler and Hale, 2014): every trace's
 whole profile is matched to many others' by a monotone stretch, and one
 least-squares system makes the matches agree. Nothing names a band, and
-nothing is seeded, so several bands in one place all count. This section
-was written from that method's source code and its comments, not from
-the paper; the implementer reads the paper or the thesis (Wheeler, 2015)
-first, and a difference from this section is a question to the planning
-session. The code's licence is the Common Public License 1.0: it is read,
-and nothing is copied from it.
+nothing is seeded, so several bands in one place all count. The sources
+are the method's thesis (Wheeler, 2015), read in full, and the authors'
+source code with its comments; the 2014 abstract was not found. The
+code's licence is the Common Public License 1.0: it is read, and nothing
+is copied from it.
+
+D5 takes two things from the literature. The simultaneous solve is the
+thesis's: the matches are measured once, one least-squares system makes
+them agree, the mean of the correction over the traces is 0 at each
+level, the ends are free, nothing is anchored, and five passes update
+only where the matches are read. The match of one pair is the dynamic
+warping of Hale (2013): the squared difference under a hard limit on
+the strain. Where D5 differs from the thesis, it keeps D3's form or
+Hale's, and the difference is deliberate:
+
+| | the thesis | D5 |
+|---|---|---|
+| matched signal | the raw log values | the derivative of the smoothed features (D3's) |
+| cost of a match | \|Δf\|^(1/8) | the squared difference (Hale) |
+| strain along the trace | no limit | at most 0.25 (Hale) |
+| missing samples | filled with random values of the same log | a neutral cost, and no data row |
+| weights | one per pair, from its total error | one per sample (D3's) |
+| pairs | all pairs | the neighbours and a few per distance |
+| smoothing along the trace | in the preconditioner | the stiffness rows, ε (D3's) |
+| a constant shift per trace | solved first | not a separate step |
+| several signals | one match per log type | one joint match of the two echoes |
+
+All pairs is not possible with this many traces. The two echoes are the
+same tissue on the same trace, so they have one shift; the single-echo
+fits are the separate matches. No row of this table is a setting to
+scan.
 
 What stays from D3: the unknown (each trace's horizons z_v(λ) = λ +
 r_v(λ)), the features (the log of echoes 1 and 2, each divided by its
@@ -890,14 +915,30 @@ most 0.3 in a window of 0.32. D5 matches the whole trace.
   places does not act, and every band edge and the grey-to-white step do.
 - The match of a pair (v, w) is dynamic warping: the monotone map
   u ↦ u + s_vw(u) that makes the two signals differ least, with |s| at
-  most 0.8, a strain |ds/du| of at most 0.25, missing samples skipped,
-  and free ends: the map may begin and end at any lag within the limit,
-  so the tops of two traces need not correspond.
+  most 0.8, a strain |ds/du| of at most 0.25, and free ends: the map
+  may begin and end at any lag within the limit, so the tops of two
+  traces need not correspond. The cost is the squared difference,
+  summed over the two echoes' signals: one match per pair. The errors
+  are not smoothed.
+- A sample that is missing in either trace has a neutral cost (the mean
+  of the valid lags' costs at that sample), so it sets no preference;
+  it has weight 0 and gives no data row. The share of each pair's path
+  over missing samples is reported.
 - The top is not an anchor. The row r_v(0) = 0 of D3 is not used. A trace
   that starts on an abraded face then takes the levels that its bands
   give it. τ at the outer surface is reported as a map; on an intact
   surface it is near one value, and where the upper layers are gone it
   is deeper.
+- Without the anchor a trace's top can take a level below 0, so the
+  levels run from −0.8 to 5.2. Reported per level: the traces with a
+  data row there, and the traces that the gauge's mean is taken over.
+  τ_D5 may then be positive in tissue next to the surface; it is not
+  shifted or clipped, and those voxels are counted and shown on the
+  map.
+- The write-back's δ is not 0 at the surface, as D3's was. For columns
+  traced in a D5 field, τ is continued outside the surface as the
+  distance plus δ at the nearest tissue voxel, so that the continuation
+  has no jump. The other candidates' continuation does not change.
 - Weights are per sample, as in D3, read after the match: the local
   correlation of the two matched signals in a window of 0.32, if
   positive, times the saturation of the gradient energy. A band that is
@@ -1213,8 +1254,9 @@ is merged, the next one is retargeted to `main`.
      first patch's values beside the second's in every table.
 7. **D5 and the measures per voxel**, on one branch from `main`; PR base
    `main`. Its own session, as item 5 had.
-   - First: the paper or the thesis of the method is read, and any
-     difference from the D5 section is put to the planning session.
+   - First: the thesis of the method is read. Its differences from D5
+     are in the D5 section's table, and the results list them with the
+     thesis's pages.
    - `patch_voxel_measures.py`: the measures per voxel, for a list of
      fields. Run first, on the fields that exist.
    - `patch_d5_lib.py`: the traces from a level, the warping of a pair,
