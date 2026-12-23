@@ -259,7 +259,7 @@ def fixed(a: argparse.Namespace) -> None:
     grad = PC.voxel_gradient(fc)
     x0 = D5.start_voxels(fc, grad, PL.patch_mask(box)).astype(np.float64)
     u = np.round(np.arange(D5.LAM_LO, D5.LAM_HI + D5.STEP / 2, D5.STEP), 6)
-    tr = D5.traces_from_starts(box, surf, fc, grad, x0, u, D5.LAM_HI, -D5.LAM_LO)
+    tr = D5.traces_from_starts(box, surf, fc, grad, x0, u, D5.LAM_HI, D5.LAM_LO)
     M = D5.valid_of(tr["echoes"], tr["xyz"])
     with np.errstate(invalid="ignore"):
         M &= PC.trilinear([surf.phi.astype(np.float64)], np.nan_to_num(tr["xyz"].reshape(-1, 3).astype(np.float64))
