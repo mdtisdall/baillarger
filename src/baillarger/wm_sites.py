@@ -47,6 +47,11 @@ crease site, centred on its tip. A site with creases proposes a choice
 tip is in the WM mask, fill-gap if not; the tip is that of the crease with
 the largest angle.
 
+On a segmentation without the topology correction, the contact with the cortex
+(baillarger.white_surf) has sites too (baillarger.contact_sites): its handles,
+each with the wall of voxels that closes it, its small pieces and the border
+loops of its largest piece. The walls' voxels are in a file of their own.
+
 Random sites are a second kind of site (random_sites, read_random_sites):
 vertices of the surface that are drawn with equal weight, not ranked. They are
 not written to a file: n and the seed give the same sites again.
@@ -76,13 +81,22 @@ from baillarger.bids import (
     write_sidecar,
 )
 from baillarger.blocks import open_volume
+from baillarger.contact_sites import (
+    WALL_DTYPE,
+    HandleWalls,
+    SheetPart,
+    handle_walls,
+    nearest,
+    sheet_parts,
+)
 from baillarger.decimate import CHUNK, normals
 from baillarger.fix_diff import read_table
-from baillarger.labels import OUTSIDE, TO_OUTSIDE
+from baillarger.label_edits import read_with_sidecar
+from baillarger.labels import CORTEX_LABEL, OUTSIDE, TO_OUTSIDE
 from baillarger.mesh import edge_points
 from baillarger.mesh_checks import FOLD_COS, edge_face_pairs, edge_folds, pair_cosines
 from baillarger.timing import log_to_stderr
-from baillarger.white_dseg import output_paths, surface_dseg
+from baillarger.white_dseg import DSEG_SPEC, output_paths, surface_dseg
 from baillarger.white_surf import SURF_SPEC, WhiteSurface
 
 type Float = npt.NDArray[np.float64]
@@ -125,16 +139,27 @@ COLUMNS = (
     "creases",
     "crease_angle",
     "proposal",
+    "move",
+    "length_mm",
+    "area_mm2",
+    "beyond",
 )
 #: the integer columns of the table
 _INTS = tuple(
     c
     for c in COLUMNS
     if c
-    not in ("kind", "tissue", "wm_thickness", "gap_width", "crease_angle", "proposal")
+    not in (
+        *("kind", "tissue", "wm_thickness", "gap_width", "crease_angle", "proposal"),
+        *("move", "length_mm", "area_mm2", "beyond"),
+    )
 )
+#: the columns of the contact's sites: a table written before them has none
+_CONTACT = ("move", "length_mm", "area_mm2", "beyond")
 #: the columns that can be n/a (None in a row)
-_OPTIONAL = ("crease_angle", "proposal")
+_OPTIONAL = ("crease_angle", "proposal", *_CONTACT)
+#: the contact's columns of a site of another kind
+NO_CONTACT: dict[str, Any] = dict.fromkeys(_CONTACT)
 #: the crease columns of a site with no crease
 NO_CREASE: dict[str, Any] = dict(creases=0, crease_angle=None, proposal=None)
 #: the proposal of a crease site, by whether its tip is in the WM mask
@@ -143,7 +168,15 @@ PROPOSALS = {True: "remove-strand", False: "fill-gap"}
 #: voxels: a handle fix with a wall of this size or more is a site
 MIN_WALL = 10
 #: the kinds of site, in queue order (random sites are not in the file)
-KINDS = ("override", "misfacing", "crease", "handle-fix")
+KINDS = (
+    "override",
+    "contact-handle",
+    "contact-piece",
+    "contact-border",
+    "misfacing",
+    "crease",
+    "handle-fix",
+)
 
 #: docs/formats/wm-sites.md
 SITES_SPEC = SidecarSpec(
@@ -163,6 +196,14 @@ SITES_SPEC = SidecarSpec(
         Key("CoreVoxels", "integer", True, "half-side of the thickness window"),
         Key("MinWallVoxels", "integer", True, "smallest wall of a handle-fix site"),
         Key("SitesByKind", "object", True, "rows of the table, by kind"),
+        Key("WallsFile", "string", False, "the voxels of the handle sites' walls"),
+        Key("ContactHandles", "integer", False, "handles of the contact"),
+        Key(
+            "ContactHandlesLeft",
+            "integer",
+            False,
+            "handles left when every wall changes phase",
+        ),
     ),
 )
 
@@ -371,13 +412,17 @@ def find_sites(
     )
     out = []
     for rank, r in enumerate(order, 1):
-        out.append(dict(rank=rank, kind="misfacing", **rows[r], fix=0, wall=0))
+        out.append(
+            dict(rank=rank, kind="misfacing", **rows[r], fix=0, wall=0, **NO_CONTACT)
+        )
     crows = []
     for members in alone:
         cc = _crease_columns(C, members, mask)
         c = C.tip[members[np.argmin(C.cos[members])]]
         row = dict(rank=0, kind="crease", i=int(c[0]), j=int(c[1]), k=int(c[2]))
-        row.update(faces=0, **measure(seg, mask, fixes, c), fix=0, wall=0, **cc)
+        row.update(
+            faces=0, **measure(seg, mask, fixes, c), fix=0, wall=0, **cc, **NO_CONTACT
+        )
         crows.append(row)
     crows.sort(
         key=lambda r: (
@@ -421,8 +466,77 @@ def fix_sites(
             rank=0, kind=kind, i=int(c[0]), j=int(c[1]), k=int(c[2]), faces=0
         )
         row.update(measure(seg, mask, fixes, c))
-        row.update(fix=int(r["id"]), wall=int(r["wall"] or 0), **NO_CREASE)
+        row.update(
+            fix=int(r["id"]), wall=int(r["wall"] or 0), **NO_CREASE, **NO_CONTACT
+        )
         out.append(row)
+    return out
+
+
+def _free(c: Int, taken: set[tuple[int, ...]], shape: tuple[int, ...]) -> Int:
+    """The voxel nearest c (of equal ones, the first in C order) that is not in
+    taken; it is added to taken."""
+    h = 0
+    while True:
+        lo = np.maximum(c - h, 0)
+        hi = np.minimum(c + h + 1, shape)
+        q = np.stack(np.meshgrid(*map(np.arange, lo, hi), indexing="ij"), -1)
+        q = q.reshape(-1, 3)
+        d = ((q - c) ** 2).sum(1)
+        for k in np.argsort(d, kind="stable"):
+            v = tuple(int(x) for x in q[k])
+            # a voxel farther than h can be behind a nearer one outside the cube
+            if d[k] <= h * h and v not in taken:
+                taken.add(v)
+                return np.array(v, np.int64)
+        h += 1
+
+
+def contact_rows(
+    walls: HandleWalls,
+    small: list[SheetPart],
+    loops: list[SheetPart],
+    v_vox: Float,
+    seg: npt.NDArray[np.integer[Any]],
+    filled: tuple[int, ...],
+    fixes: npt.NDArray[np.integer[Any]],
+    others: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The contact's sites (baillarger.contact_sites), with no rank, in their
+    order: the handles, the small pieces, the border loops. A site is named by its
+    voxel (docs/formats/wm-edits.md), so each gets one that no site before it and
+    none of the rows others has (_free)."""
+    taken: set[tuple[int, ...]] = {(r["i"], r["j"], r["k"]) for r in others}
+    mask = np.isin(seg, filled)
+    hi = np.array(seg.shape, np.int64) - 1
+    out = []
+
+    def add(kind: str, c: Int, **cols: Any) -> None:
+        c = _free(c, taken, seg.shape)
+        row: dict[str, Any] = dict(
+            rank=0, kind=kind, i=int(c[0]), j=int(c[1]), k=int(c[2]), faces=0
+        )
+        row.update(measure(seg, mask, fixes, c), fix=0, wall=0, **NO_CREASE)
+        row.update(NO_CONTACT)
+        row.update(cols)
+        out.append(row)
+
+    for w in walls.walls:
+        add(
+            "contact-handle",
+            w.voxels[nearest(w.voxels)],
+            wall=len(w.voxels),
+            move=w.kind,
+        )
+    for kind, parts in (("contact-piece", small), ("contact-border", loops)):
+        for s in parts:
+            add(
+                kind,
+                np.clip(np.rint(v_vox[s.vertex]).astype(np.int64), 0, hi),
+                length_mm=round(s.length_mm, 3),
+                area_mm2=round(s.area_mm2, 3) if kind == "contact-piece" else None,
+                beyond=",".join(str(x) for x in s.beyond) or None,
+            )
     return out
 
 
@@ -430,9 +544,10 @@ def queue(
     misfacing_rows: list[dict[str, Any]],
     fix_rows: list[dict[str, Any]],
     crease_rows: list[dict[str, Any]] | None = None,
+    contact: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """The queue: override sites (by fix id), then the misfacing sites (in
-    their order), then the crease sites (in their order), then the
+    """The queue: override sites (by fix id), then the contact's sites, the
+    misfacing sites and the crease sites (each in their order), then the
     handle-fix sites (larger walls first; ties: by fix id), ranked from 1."""
     over = sorted(
         (r for r in fix_rows if r["kind"] == "override"), key=lambda r: r["fix"]
@@ -441,7 +556,7 @@ def queue(
         (r for r in fix_rows if r["kind"] == "handle-fix"),
         key=lambda r: (-r["wall"], r["fix"]),
     )
-    rows = over + misfacing_rows + list(crease_rows or []) + hand
+    rows = over + list(contact or []) + misfacing_rows + list(crease_rows or []) + hand
     return [dict(r, rank=k) for k, r in enumerate(rows, 1)]
 
 
@@ -453,6 +568,7 @@ def sites_paths(surf: Path, out: Path | None = None) -> dict[str, Path]:
     return dict(
         table=d / f"{stem}_desc-wmsites_sites.tsv",
         sidecar=d / f"{stem}_desc-wmsites_sites.json",
+        walls=d / f"{stem}_desc-wmsites_walls.npy",
     )
 
 
@@ -468,6 +584,7 @@ class _Loaded:
     seg: npt.NDArray[np.integer[Any]]
     fx: npt.NDArray[np.integer[Any]]
     filled: tuple[int, ...]
+    contact: Bool | None  # per face, whether it is in the contact
 
 
 def _load(surf: Path) -> _Loaded:
@@ -493,6 +610,35 @@ def _load(surf: Path) -> _Loaded:
         seg,
         fx,
         filled,
+        None if W.contact is None else W.contact_faces,
+    )
+
+
+def _contact(
+    L: _Loaded, others: list[dict[str, Any]]
+) -> tuple[HandleWalls, list[dict[str, Any]]] | None:
+    """The handles and the sites of the contact, or None if the segmentation had
+    the topology correction or the surface has no contact file. others: the rows
+    of the other kinds (contact_rows)."""
+    side = read_sidecar(sidecar_path(L.dseg), DSEG_SPEC)
+    if side.get("Corrected", True) or L.contact is None:
+        return None
+    hemi = L.side["Hemisphere"]
+    verified = np.zeros(L.seg.shape, bool)
+    edits = output_paths(L.dseg)["edits"]
+    if edits.exists():
+        e, _, _ = read_with_sidecar(edits, shape=L.seg.shape)
+        verified.reshape(-1)[e.index] = True
+    vox = np.linalg.norm(np.reshape(L.side["VoxelToRAS"], (4, 4))[:3, :3], axis=0)
+    walls = handle_walls(L.seg, hemi, vox, verified)
+    lo, hi = edge_points(L.keys, L.seg.shape)
+    at_lo = L.seg[tuple(lo.T)]
+    outer = np.where(np.isin(at_lo, L.filled), L.seg[tuple(hi.T)], at_lo)
+    small, loops = sheet_parts(
+        L.v_mm, L.f, L.contact, outer.astype(np.int64), CORTEX_LABEL[hemi]
+    )
+    return walls, contact_rows(
+        walls, small, loops, L.v_vox, L.seg, L.filled, L.fx, others
     )
 
 
@@ -522,7 +668,7 @@ def random_sites(
             rank=0, kind="random", i=int(c[0]), j=int(c[1]), k=int(c[2]), faces=0
         )
         row.update(measure(seg, mask, fixes, c))
-        row.update(fix=0, wall=0, **NO_CREASE)
+        row.update(fix=0, wall=0, **NO_CREASE, **NO_CONTACT)
         rows.append(row)
     return rows
 
@@ -549,7 +695,9 @@ def write_sites(surf: Path, out: Path | None = None) -> dict[str, Path]:
     if table_path.exists():
         fix_rows = fix_sites(read_table(table_path), L.seg, filled, L.fx)
         extra = [table_path]
-    rows = queue(S.rows, fix_rows, S.crease_rows)
+    found = _contact(L, S.rows + S.crease_rows + fix_rows)
+    walls, crows = found if found else (HandleWalls([], 0, 0), [])
+    rows = queue(S.rows, fix_rows, S.crease_rows, crows)
     p = sites_paths(surf, out)
     p["table"].parent.mkdir(parents=True, exist_ok=True)
     dat = surf.with_name(surf.name.removesuffix(".surf.gii") + ".dat")
@@ -557,6 +705,18 @@ def write_sites(surf: Path, out: Path | None = None) -> dict[str, Path]:
         fh.write("\t".join(COLUMNS) + "\n")
         for r in rows:
             fh.write("\t".join(_cell(r[c]) for c in COLUMNS) + "\n")
+    ranks = [r["rank"] for r in rows if r["kind"] == "contact-handle"]
+    vox = np.zeros(sum(len(w.voxels) for w in walls.walls), WALL_DTYPE)
+    if len(vox):
+        ijk = np.concatenate([w.voxels for w in walls.walls])
+        vox["index"] = np.ravel_multi_index(tuple(ijk.T), L.seg.shape)
+        vox["site"] = np.repeat(ranks, [len(w.voxels) for w in walls.walls])
+    np.save(p["walls"], vox)
+    counts = (
+        dict(ContactHandles=walls.handles, ContactHandlesLeft=walls.left)
+        if found
+        else {}
+    )
     write_sidecar(
         p["sidecar"],
         SITES_SPEC,
@@ -579,6 +739,8 @@ def write_sites(surf: Path, out: Path | None = None) -> dict[str, Path]:
             CoreVoxels=CORE,
             MinWallVoxels=MIN_WALL,
             SitesByKind={k: sum(r["kind"] == k for r in rows) for k in KINDS},
+            WallsFile=p["walls"].name,
+            **counts,
         ),
     )
     return p
@@ -594,20 +756,35 @@ def read_sites(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     side = read_sidecar(sidecar_path(path), SITES_SPEC)
     lines = path.read_text().splitlines()
     head = lines[0].split("\t")
-    if tuple(head) != COLUMNS:
+    if tuple(head) not in (COLUMNS, COLUMNS[: -len(_CONTACT)]):
         raise ValueError(f"{path.name}: columns {head} are not {list(COLUMNS)}")
     rows = []
     for line in lines[1:]:
-        d: dict[str, Any] = dict(zip(head, line.split("\t"), strict=True))
+        d: dict[str, Any] = dict(NO_CONTACT)
+        d.update(zip(head, line.split("\t"), strict=True))
         for k in COLUMNS:
-            if k in _OPTIONAL and d[k] == "n/a":
+            if k in _OPTIONAL and d[k] in ("n/a", None):
                 d[k] = None
             elif k in _INTS:
                 d[k] = int(d[k])
-            elif k in ("wm_thickness", "gap_width", "crease_angle"):
+            elif k in (
+                *("wm_thickness", "gap_width", "crease_angle"),
+                *("length_mm", "area_mm2"),
+            ):
                 d[k] = float(d[k])
         rows.append(d)
     return rows, side
+
+
+def read_walls(path: Path) -> npt.NDArray[np.void]:
+    """The walls of the handle sites of the sites' table at path: WALL_DTYPE
+    records, the voxel's linear index and its site's rank. A table with no
+    walls file has none."""
+    side = read_sidecar(sidecar_path(path), SITES_SPEC)
+    if "WallsFile" not in side:
+        return np.zeros(0, WALL_DTYPE)
+    out: npt.NDArray[np.void] = np.load(path.with_name(side["WallsFile"]))
+    return out
 
 
 # ---------------------------------------------------------------- command line
